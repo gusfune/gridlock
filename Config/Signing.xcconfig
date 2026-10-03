@@ -1,0 +1,8 @@
+// Default signing is ad hoc. macOS ties the Accessibility grant to the code signature,
+// so an ad-hoc build loses the grant on every rebuild.
+// For a stable grant, copy Local.xcconfig.example to Local.xcconfig and set your identity.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

@@ -1,0 +1,35 @@
+# XcodeGen spec. Run `make generate` to create Gridlock.xcodeproj (not committed).
+name: Gridlock
+options:
+  bundleIdPrefix: dev.gridlock
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  GridlockKit:
+    path: Packages/GridlockKit
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+targets:
+  Gridlock:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - package: GridlockKit
+        product: GridlockAX
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Gridlock
+        LSUIElement: true
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.gridlock.Gridlock
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: 0.0.1
+        CURRENT_PROJECT_VERSION: 1
+    scheme: {}
