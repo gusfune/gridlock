@@ -1,0 +1,274 @@
+# Gridlock — concept and build plan
+
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1–M7 not started; M1 is next.
+
+## Context
+
+macOS has no window manager that combines all of these:
+
+- Fixed, user-defined grids that do not change shape when a window opens or closes.
+- Per-app home cells: an app always opens in its assigned cell.
+- Tabbed cells with a visible header, like Hyprland groups.
+- Mouse and keyboard control in one tool.
+
+Gridlock fills that gap. The user defines a "bento" layout per workspace and display. Each cell has rules that pull named apps into it. A cell with more than one window becomes a tab group. Each cell has a header for tabs, split, expand, and swap. Windows that the user drags out of a cell snap back, or move to the cell they are dropped on.
+
+Decisions from the user:
+
+- Open source, personal use. Ships as a GitHub release and a Homebrew tap. No Mac App Store.
+- Hybrid input: keyboard-first like Omarchy, with mouse drag-to-assign and clickable cell headers.
+- An unassigned window opens as a new tab in the focused cell.
+- v1 includes multi-display support and virtual workspaces.
+
+## Prior art (researched 2026-10-03)
+
+| Tool | Model | Takeaway for Gridlock |
+|---|---|---|
+| Magnet | Mouse snap to halves, thirds, quarters. Keyboard shortcuts. | Good drag UX. No app-to-zone rules (Rectangle has them, Magnet appears not to). No persistence of placement. |
+| AeroSpace (OSS, Swift) | i3-like tree, `h_accordion`/`v_accordion`, own workspace emulation, one private API (`_AXUIElementGetWindow`), no SIP change | Main technical reference. Copy the workspace emulation and the "no dark magic" rule. |
+| yabai | BSP plus stack layout | Advanced features need SIP partly disabled, and there are reports of AX problems on Tahoe. Gridlock does not go this way. |
+| Omarchy / Hyprland | Super-key tiling, groups (`Super+G`), `Super+J` to toggle split, swap, scratchpad | Source for the keybinding vocabulary and group (tab) semantics. |
+| FancyZones (Windows), Smart Layouts, MacsyZones, SnapZones | User-drawn zones, Shift-drag to snap | Zone editor UX. These tools snap windows only on request; they do not enforce placement. |
+| BentoBox ($9, Friendly Ventures) | FancyZones-style zones for macOS | Name and concept collision. Do not use "Bento" in product naming. One search found no app called "Gridlock" (unverified beyond that). |
+| Loop (OSS, Swift, GPL-3) | Radial menu, resize preview | Preview-before-commit idea for drag-to-assign. GPL: read it, do not copy code. |
+| stackline (yabai add-on) | Draws tab indicators for stacked windows | Proves an overlay header over third-party windows is workable. |
+
+Gap that Gridlock owns: **enforced, fixed-shape grids with per-app home cells and tabbed cells.** AeroSpace is tree-dynamic: its layout reshapes when windows come and go. Zone tools are passive: they do not keep windows in place.
+
+Sources: [AeroSpace guide](https://www.igeeksblog.com/how-to-get-i3-like-tiling-windows-on-mac-with-aerospace/), [AeroSpace repo mirror](https://github.com/thuvasooriya/aerospace), [yabai notes](https://docsearch.algolia.com/mcp/docs/repo/asmvik/yabai), [Omarchy navigation](https://learn.omacom.io/2/the-omarchy-manual/51/navigation), [BentoBox](https://alternativeto.net/software/bentobox/about), [Smart Layouts et al.](https://alternativeto.net/software/smart-layouts/about), [Loop](https://github.com/mrkai77/loop), [Magnet vs Rectangle](https://sites.google.com/view/rectangle-app/rectangle-vs-magnet-mac-window-manager).
+
+## Concept model
+
+```
+Display ─┬─ Workspace 1 ── Layout (fixed tree)
+         │                   ├─ split(h, [0.6, 0.4])
+         │                   │    ├─ Cell "code"   tabs: [Zed, Ghostty]  active: 0
+         │                   │    └─ split(v, [0.5, 0.5])
+         │                   │         ├─ Cell "web"  tabs: [Arc]
+         │                   │         └─ Cell "chat" tabs: [Slack, Linear]
+         └─ Workspace 2 ── …
+Rules: bundleId (+ optional title regex) → workspace + cell
+```
+
+- **Layout** is a tree of `split(axis, ratios, children)` and `cell(id, name)` nodes. Its shape changes only on an explicit user action.
+- **Cell** holds an ordered list of window IDs and one active tab. An empty cell shows a placeholder header with the names of its rule-bound apps. Click a name to launch that app.
+- **Tabs**: inactive tabs keep the cell frame and sit behind the active window. Switching a tab raises the target window. The header shows the tab strip.
+- **Expand**: Gridlock defines the result by tree position, so nested layouts get a predictable frame:
+  - `expand-h`: the cell takes the x-range of its outermost ancestor `h` split, and keeps its own y-range.
+  - `expand-v`: the cell takes the y-range of its outermost ancestor `v` split, and keeps its own x-range. With no ancestor of that axis, the command does nothing.
+  - `zoom`: the cell takes the full display frame minus gaps.
+
+  A cell whose frame intersects the expanded frame is "covered". Covered windows stay in place behind the expanded window. Covered headers hide and do not take input. Run the same command again to toggle back. Expand never changes the layout tree.
+- **Split**: `split-h` / `split-v` divide the focused cell. The active tab moves into the new cell. This is a layout edit, and it persists.
+- **Swap**: swaps the contents (all tabs) of two cells. Use the keyboard direction or drag one header onto another.
+- **Move tab**: moves the active tab to a neighbouring cell. Drag a tab, or press a key.
+- **Enforcement**: when a managed window moves or resizes by itself, Gridlock snaps it back. When the user drags a window and drops it over another cell, that becomes a reassignment (preview highlight first, like Loop).
+- **Assignment precedence**: manual assignment (drag, move-tab, swap) beats a rule, and a rule beats the focused-cell default. Rules apply only when a window is first seen. Gridlock never moves a window back to its rule cell after a manual move.
+- **Unmanaged windows** float and Gridlock leaves them alone: dialogs, sheets, `AXSystemDialog`/`AXFloatingWindow` subroles, native fullscreen windows, and apps matched by a `float` rule.
+- **Unassigned window**: opens as a new tab in the focused cell.
+
+## Architecture
+
+Language: Swift 6, AppKit plus SwiftUI for the settings window. Constraint: TypeScript is the default, but TypeScript cannot reach `AXUIElement`, `AXObserver`, or `NSPanel` without a native bridge. A native bridge adds the same Swift code plus an IPC layer. Swift is the only sound choice here, and AeroSpace and Loop make the same choice.
+
+Repo layout (XcodeGen `project.yml` keeps the Xcode project diffable):
+
+```
+gridlock/
+  project.yml
+  App/                      menu-bar app target (LSUIElement), Info.plist, entitlements
+  Packages/GridlockKit/
+    Sources/Core/           pure model: Layout tree, Cell, Rules, Command, reducer → frames. No AppKit.
+    Sources/AX/             AXUIElement wrapper, AXObserver per app, window-ID private API, per-app serial executor
+    Sources/Engine/         event loop: OS events + commands → Core reducer → diff → AX writes
+    Sources/Overlay/        NSPanel per cell: header (tabs, split, expand, swap), drop-target highlight
+    Sources/Config/         TOML load, validate, hot reload; state.json persistence
+    Sources/Hotkeys/        global hotkeys
+    Tests/CoreTests/        reducer and frame-math tests
+  Fixtures/TestWindowApp/   tiny AppKit app that spawns N titled windows for integration tests
+  docs/flow.md              one doc: event → reducer → AX write flow, end to end
+```
+
+Key design points:
+
+- **Core is a pure reducer**: `(State, Event) -> (State, [Effect])`. Events cover OS events (window created, destroyed, moved, focused; app launched or terminated; screen changed) and commands (hotkey, header click, drag-drop). Effects are frame writes, raise, and hide/unhide. This gives full unit-test coverage without the AX API.
+- **AX layer**: one `AXObserver` per running app for `kAXWindowCreated`, `kAXUIElementDestroyed`, `kAXFocusedWindowChanged`, `kAXMoved`, and `kAXResized`. `NSWorkspace` notifications report app launch and terminate. AX calls are synchronous IPC and block on a hung app. Each app gets its own serial executor so that one stuck app cannot freeze the engine (AeroSpace uses the same pattern).
+- **Window identity**: `_AXUIElementGetWindow` → `CGWindowID`. This is the only private API, behind one function.
+- **Echo suppression**: Gridlock writes frames, and macOS then sends `kAXMoved`/`kAXResized` back. Tag expected frames per window with a short TTL. Treat only unexpected deltas as user moves.
+- **Drag detection**: an `NSEvent` global monitor for `leftMouseDown`/`leftMouseDragged`/`leftMouseUp`, combined with `kAXMoved`, marks a "user drag in progress". While a drag is active, the overlay highlights the cell under the cursor. On mouse up, the window is reassigned or snapped back.
+- **Workspaces**: AeroSpace-style emulation. A hidden workspace window moves so that only a 1-px sliver stays inside a "parking corner" of its display. Native Spaces have no public API to move windows. Requirement: the user sets "Displays have separate Spaces" off and turns off Stage Manager and the built-in macOS tiling edge-drag. Onboarding checks for these and warns.
+- **Parking corner selection**: for each display, Gridlock tests the bottom-right corner, then the bottom-left corner. A corner is safe when the parked window rect (full window size) does not intersect any other display. The [AeroSpace guide](https://nikitabobko.github.io/AeroSpace/guide#proper-monitor-arrangement) has the same constraint. When no corner is safe, Gridlock warns "unsupported display arrangement" and minimizes the hidden windows of that display. Parking recalculates on every display change.
+- **Hide records**: before Gridlock hides a window, it writes a hide record to `state.json` and flushes it (write-ahead). The record holds the window identity (see "Window identity"), the method (`parked` or `minimized`), the frame before hiding, and `wasMinimizedByUser`. Gridlock never hides a window that the user already minimized. It leaves that window minimized and tracks it as an inactive tab.
+- **Unhide**: the reverse of the recorded method. For `parked`, move the window to its cell frame. For `minimized`, unminimize it (`kAXMinimizedAttribute = false`) and then set the frame. Gridlock unminimizes only windows with a `minimized` record that it created. On success, the record is deleted.
+- **Restore and recovery**: hidden windows are offscreen or minimized, so every exit path must bring them back:
+  - Workspace activation: unhide each window of that workspace.
+  - Orderly quit: unhide every window with a hide record, then exit.
+  - `Restore all windows` (menu bar item and `gridlock restore` CLI flag): unhide every window with a hide record and turn management off.
+  - Startup reconciliation: `parked` records that pass the unpark rule in "Window identity" are unparked. `minimized` records go to the manual "Hidden by Gridlock before restart" menu. Other records are dropped, and Gridlock does not act on them.
+  - Display change: windows with a `minimized` record on a display that now has a safe corner switch to `parked` when their workspace is next hidden.
+  - If Gridlock cannot write through AX (permission revoked, crash loop): the README documents the manual recovery. Each parked window keeps a 1-px visible sliver. The user can grab the sliver, or use the app's "Window > Zoom" menu item, to pull the window back.
+- **Multi-display**: layouts are keyed by display UUID (`CGDisplayCreateUUIDFromDisplayID`), with a fallback by resolution. On `NSApplication.didChangeScreenParametersNotification`, the engine re-maps workspaces. Workspaces from a display that disconnects move to the main display, and come back when that display reconnects.
+- **Min-size conflicts**: some apps refuse sizes below a minimum, and AX cannot clip another app's window. Policy: accepted overflow.
+  1. The engine writes the cell frame and reads back the result.
+  2. If the result is bigger, the engine retries once, then anchors the window at the top-left of the cell at the size the app accepted.
+  3. The engine records that accepted size for that window and cell size. It does not enforce the smaller size again until the cell geometry changes, which prevents a resize loop.
+  4. The cell header shows an "overflow" badge. The window overlaps its neighbours.
+
+  The badge menu offers "Float this window". Gridlock never resizes neighbouring cells to make room.
+- **Overlay header**: a non-activating `NSPanel` about 24 pt high, inside the top edge of the cell. Only the header takes clicks. The window frame is inset by the header height, so the header never covers app content. Stacking and visibility policy:
+  - Each header panel stays at normal window level. After every raise, the engine orders the panel directly above the active window of its cell (`orderWindow(.above, relativeTo:)` with the target CGWindowID). The M0 spike must confirm that cross-app ordering works. If it does not, the fallback is the floating level, with headers hidden while a floating or unmanaged window overlaps them.
+  - Floating and unmanaged windows can cover headers.
+  - Headers hide when their cell is covered by an expanded cell, and when the frontmost window is native fullscreen.
+  - Native Spaces: v1 manages one native desktop per display, which is the desktop where Gridlock starts. Each display gets a sentinel: a 1×1 transparent, click-through Gridlock window on that desktop at desktop level, with no `canJoinAllSpaces` behaviour. `NSWorkspace.activeSpaceDidChangeNotification` carries no destination, so on each notification Gridlock reads `sentinel.isOnActiveSpace` (public API). If it is false, Gridlock suspends that display: it hides headers, and it ignores window moves and new windows there. If it is true, Gridlock resumes and reconciles. This works when all cells are empty. The M0 spike confirms the probe.
+  - A header click does not take focus. After the action, Gridlock focuses the active tab window of that cell.
+- **Native tabs** (Finder, Terminal, Safari): AppKit native tabs can show up as separate AX windows ([AeroSpace issue #68](https://github.com/nikitabobko/AeroSpace/issues/68)). Default heuristic: Gridlock manages a new AX window only if `CGWindowListCopyWindowInfo` reports it onscreen. A background native tab is not onscreen, so it gets no phantom Gridlock tab. On focus change, the engine reconciles: a newly onscreen window of the same app, at the same frame as a managed window that went offscreen, replaces it in the same tab slot. The M0 spike tests this. Apps that still fail get a documented `native-tabs = "unmanaged"` rule option, which floats all of that app's windows.
+
+Dependencies (check each against the library hygiene rules and use exact versions before adding):
+
+- `sindresorhus/KeyboardShortcuts` for recordable global hotkeys in settings. The alternative is raw Carbon `RegisterEventHotKey`, which costs about 150 lines and gives no recorder UI.
+- `LebJe/TOMLKit` for parsing the config file. The alternative is JSON with `Codable` and zero dependencies, but JSON is worse to edit by hand. Decide at M6.
+- `Sparkle` is not needed for personal OSS. Updates come through `brew upgrade`.
+
+## Config (sketch)
+
+`~/.config/gridlock/gridlock.toml`, hot reloaded on change:
+
+```toml
+gap = 8
+header-height = 24
+mod = "alt"                      # alt = Super equivalent; cmd collides with app shortcuts
+
+[[workspace]]
+name = "dev"
+display = "main"
+layout = "h(0.6, cell:code, v(0.5, cell:web, cell:chat))"
+
+[[rule]]
+app = "dev.zed.Zed"
+workspace = "dev"
+cell = "code"
+
+[[rule]]
+app = "com.tinyspeck.slackmacgap"
+cell = "chat"
+
+[[rule]]
+app = "com.apple.systempreferences"
+float = true
+```
+
+A compact layout DSL keeps nested splits readable. A visual layout editor (FancyZones-style) comes after v1.
+
+## State ownership
+
+| Data | Owner | Notes |
+|---|---|---|
+| Base layout per workspace, rules, keys, gaps | `gridlock.toml` | Written by the user. Gridlock never writes this file. |
+| Layout edits (split, ratio drag) | `state.json` → `layoutOverrides[workspace]` | The full edited tree with stable cell IDs, plus the hash of the TOML base layout it came from. |
+| Manual window assignments | memory, plus restore hints in `state.json` | See "Window identity". |
+| Hide records (parked or minimized) | `state.json` → `hidden[]` | Written before hiding. Used by unhide, restore, and startup reconciliation. |
+| Session marker | `state.json` → `session` | Boot time (`kern.boottime`) and the login session ID. Used to validate window IDs. |
+
+Precedence on start and on hot reload:
+
+1. Gridlock validates the TOML. If validation fails, it keeps the last valid config and shows the error in the menu bar.
+2. If the base-layout hash of a workspace still matches its override, the override wins. If the hash differs, the user edited the TOML layout. Gridlock drops the override for that workspace and shows a one-line notice.
+3. Windows in a cell that no longer exists move as tabs to the first cell of the same workspace. Windows on a workspace that no longer exists move to the first workspace of the same display. Gridlock never drops a window.
+
+**Window identity**: the live identity is `CGWindowID`, which is valid only while the window exists. The window server can reuse IDs ([AeroSpace issue #2234](https://github.com/nikitabobko/AeroSpace/issues/2234) shows the failure). For each assignment and hide record, `state.json` keeps:
+
+- The `CGWindowID`.
+- The owner pid and that process's start time (`proc_pidinfo`).
+- The bundle ID, the title at save time, the creation order within the app, and the last frame.
+
+Gridlock matches in this order:
+
+1. Exact `CGWindowID`. While Gridlock runs, it sees every destroy event, so a live ID is trusted. After a Gridlock restart, continuity is broken: the same app can close a window and get a new window with the same ID. So after a restart, a persisted ID is only a hint. It matches only when all of these are true: the session marker matches, the owner pid is alive with the same process start time, the bundle ID matches, and the title matches the recorded title.
+2. Bundle ID plus exact title, when exactly one candidate matches.
+3. Bundle ID plus creation order.
+
+All three steps can place a window in a cell. A wrong cell is cheap: the user drags the window out. Recovery actions use stricter rules after a restart:
+
+- Unpark: Gridlock moves a window back only if step 1 matches and the window's current frame equals the recorded parking frame. A new window does not open at a 1-px offscreen sliver, so this frame is strong window-specific proof.
+- Unminimize: Gridlock never unminimizes automatically after a restart. Minimized state alone cannot show that Gridlock minimized that window. Instead, the menu bar lists "Hidden by Gridlock before restart (N)", and the user restores each window with one click.
+
+Remaining limitation (documented in the README): after a restart, a parked-window match can still be wrong if the same app reuses the ID, keeps the title, and puts the new window at the exact parking frame. This case is accepted as best-effort.
+
+If two or more candidates remain, or none match, the window falls back to the normal rule or focused-cell placement. Gridlock keeps one record per window, so duplicate titles do not overwrite each other. Restore after an app relaunch is best-effort, and the README says so.
+
+## Default keybindings (Omarchy vocabulary, `alt` as Super)
+
+| Action | Key |
+|---|---|
+| Focus cell | `alt+←↑→↓` |
+| Swap cell contents | `alt+shift+←↑→↓` |
+| Move active tab to neighbour cell | `alt+ctrl+←↑→↓` |
+| Next / previous tab | `alt+tab` / `alt+shift+tab` (configurable; collides with some app switchers) |
+| Jump to tab N | `alt+ctrl+1..9` |
+| Split focused cell horizontal / vertical | `alt+\` / `alt+-` |
+| Expand horizontal / vertical / zoom | `alt+e` / `alt+shift+e` / `alt+f` |
+| Float toggle | `alt+t` |
+| Workspace N / move window to N | `alt+1..9` / `alt+shift+1..9` |
+| Reload config | `alt+shift+r` |
+
+## Milestones
+
+1. **M0 spike (2–3 days)**: request Accessibility permission, list windows, move and resize one, receive `kAXWindowCreated`. Also test: cross-app panel ordering with `orderWindow(.above, relativeTo:)`, the native-tab onscreen heuristic in Finder and Terminal, the min-size read-back, and the `isOnActiveSpace` sentinel when you leave and return to the managed desktop with empty cells. Sign with a stable development identity. The TCC Accessibility grant is tied to the code signature, so ad-hoc rebuilds lose the permission on every build.
+2. **M1 Core**: layout tree, frame math (gaps, header inset, ratios), reducer, rules matching. Full unit tests.
+3. **M2 Engine + AX**: per-app observers, executors, echo suppression, rule-based placement, snap-back enforcement, unmanaged-window detection.
+4. **M3 Tabs + header overlay**: tab strip, click to switch, split, expand and zoom, swap. Hotkeys.
+5. **M4 Mouse**: drag-to-assign with preview, drag tab between headers, drag header to swap.
+6. **M5 Workspaces + multi-display**: parking-corner selection, per-display workspace sets, display hotplug remap, orderly-quit restore, `Restore all windows`, startup reconciliation.
+7. **M6 Config + persistence**: TOML hot reload with last-valid fallback, `state.json` per "State ownership", restore-hint matching, menu-bar UI, onboarding checks.
+8. **M7 Release**: GitHub Actions build, Developer ID signing and notarization (optional for personal use, but it avoids Gatekeeper friction), personal Homebrew tap cask, README.
+
+## Risks
+
+- **Fight with apps that move themselves** (some Electron apps restore their own frame on launch). Mitigation: echo suppression plus a short placement retry window after `kAXWindowCreated`.
+- **macOS updates break AX behaviour** (the Tahoe reports for yabai). Mitigation: no SIP dependency and one private API. Pin a test matrix to the current and previous macOS.
+- **Native tab windows** can appear as several AX windows. The onscreen heuristic can fail in some apps. The fallback is the `native-tabs = "unmanaged"` rule.
+- **Parked windows left offscreen** after a crash or a permission loss. Mitigation: startup reconciliation, `gridlock restore`, and the 1-px sliver recovery documented in the README.
+- **Hidden tabs show in Mission Control and Cmd-Tab.** This is accepted for v1. The alternative, minimize, is slow and animates.
+
+## Verification
+
+- `swift test` in `Packages/GridlockKit` covers the reducer, frame math, the layout DSL parser, and rule matching.
+- `swift test` also covers expand frames in nested trees, parking-corner selection for side-by-side, stacked, and offset display arrangements (including oversized windows and the no-safe-corner case), restore-hint matching with duplicate and changed titles, rejection of an exact-ID match for a stale record (changed boot or login session, dead or restarted owner process, reused window ID with a different bundle ID), and reload precedence. A regression case: while Gridlock is stopped, a window closes and the same process creates a replacement with the same ID. The replacement can be at a normal frame or minimized by the user. Confirm that Gridlock neither unparks nor unminimizes it when a cell or workspace is removed.
+- Integration: launch `Fixtures/TestWindowApp` with a test config, then assert window frames through the AX API after each scripted command. Cover these cases: open, close, tab switch, split, expand, zoom, swap, drag reassign, workspace switch. The fixture also has a mode with a minimum size bigger than its cell, to test the overflow policy and confirm there is no resize loop.
+- Persistence: split, swap, and manually move a rule-bound window. Then restart Gridlock, hot-reload an unchanged TOML, and hot-reload an edited TOML layout. Confirm the precedence table each time.
+- Recovery: hide a workspace, then do each of these and confirm every window comes back: normal quit, `kill -9` followed by restart, `gridlock restore`, display removal, and Accessibility permission revoked (manual sliver recovery). Repeat with a forced no-safe-corner arrangement so the minimize fallback runs. In both runs, minimize one window by hand first and confirm it is still minimized after every recovery path. After `kill -9` in the minimize run, confirm that the windows show in the "Hidden by Gridlock before restart" menu and are not unminimized automatically.
+- Native Spaces: switch to a second desktop and back, with full cells and with empty cells. Confirm that headers hide and come back, and that Gridlock does not move windows on the unmanaged desktop.
+- Manual matrix on a real setup (one laptop display plus one external): Zed, Ghostty, Arc, Slack (Electron), Finder and Terminal with native tabs (create, switch, detach, close), System Settings (float). Check header stacking with a floating window, a zoomed cell, native fullscreen, and a native Space change. Confirm that header clicks leave focus in the active tab app. Unplug and replug the display. Restart Gridlock and confirm that windows go back to their cells.
+- Format and lint: `swift-format` with the repo config in CI.
+
+## M0 spike: how to run and results
+
+Build and launch with `make run`. Run the unit tests with `make test`. Run a probe from the command line with `swift scripts/probe.swift <dump|spaces|new-tab|new-tab:<bundle-id>>`. Probe results go to `~/Library/Logs/Gridlock/spike.log`. The menu-bar icon (a 2×2 grid) has one menu item per probe.
+
+Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development identity. Without it, the build is ad-hoc signed.
+
+| Probe | How | Result |
+|---|---|---|
+| Accessibility grant | Launch, then grant in System Settings > Privacy & Security > Accessibility | PASS. Observers attached to all running apps. |
+| Grant survives rebuild | `make run` again, and check for `permission: granted` with no new prompt | PASS. Granted at once after a rebuild with changed code. |
+| List windows | "Dump windows" | PASS. See findings 6 and 7. |
+| Move and resize | "Tile frontmost window: left half": requested and accepted frames match | PASS. Slack on display 2, exact frame. |
+| `kAXWindowCreated` | Open a new window in any app, then check for `event: windowCreated` | PASS. See findings 1 to 3. |
+| Min-size read-back | "Min-size probe" on Slack or System Settings, then check for `OVERFLOW` | PASS. Slack asked for 200×150 and accepted 668×400. AX returns success, so only the read-back finds the overflow. |
+| Cross-app header order | "Attach header to frontmost window", then move, resize, and click other apps; check `header: PASS` | PASS. 19 of 19 normal-layer checks. A FAIL from Notification Centre (a non-normal layer) was a probe error, now filtered. The floating-level fallback is not needed. |
+| Header click keeps focus | Click the header button, then check `header click: PASS` | PASS. 3 of 3, focus stayed in Slack. |
+| Native-tab onscreen heuristic | Finder and Terminal: open 3 tabs, "Dump windows", switch tabs, detach one, close one | PARTIAL. Finder create and close confirm the plan heuristic (finding 8). Tab switch, detach, and Terminal move to the M2 compatibility tests. |
+| Header removed when its window closes | Attach a header, then quit the app and close the window | PASS after a fix. The first run left an orphan header. Fix: on destroy and app quit, check that the window ID still exists (`windowExists`). |
+| Space sentinel | Switch to another desktop and back, with and without windows | PASS. Display 1 reported suspend and resume on each switch, including the empty desktop. |
+
+### M0 findings (amend M2 when it starts)
+
+1. `kAXWindowCreated` also fires for non-windows. Chrome sent 18 `AXHelpTag` elements (link-hover status bubbles) and one `AXWindow/AXUnknown` popup in 5 minutes. M2 manages only `role == AXWindow` with `subrole == AXStandardWindow`. Other subroles float.
+2. A new window is not onscreen when `kAXWindowCreated` arrives (`onscreen@0ms=false` in every case), but it is onscreen 300 ms later. The native-tab onscreen heuristic must sample after a settle delay, not on the event.
+3. Chrome reused window ID 27919 for 4 different elements within 30 s, in the same process. This confirms the plan rule that a persisted `CGWindowID` alone never proves identity.
+4. A destroyed AX element has no readable window ID, so the destroy event cannot say which window closed. Anything bound to a window (headers, cell slots) must check `windowExists(id)` after every destroy event and every app quit. M2 and M3 use this pattern.
+5. Real minimum sizes are large: Slack accepted 668×400. Cells smaller than that overflow, so the overflow policy is a main path, not an edge case.
+6. WhatsApp (a Catalyst app) reports its main window as `AXWindow/AXDialog`. A strict `AXStandardWindow` filter (finding 1) would float it. M2 also accepts `AXDialog` windows that have a zoom or full-screen button. M2 tests this rule.
+7. `kAXWindows` lists windows on other native desktops: Claude and WhatsApp showed `onscreen=false` while they were on another desktop of display 1. This is observed, but not yet proven. M2 must not place a window that is not onscreen on the managed desktop.
+8. Finder native tabs: "New Tab" creates a new `CGWindowID` at the same frame, onscreen at once. The previous tab leaves the `kAXWindows` list with no destroy event. When the window closes, every tab sends a destroy event. This matches the plan rule: a same-app window at the same frame replaces the window that went offscreen, in the same tab slot.
+9. During a native Space switch, the header order check failed twice, because the target window was offscreen. This agrees with the plan rule that headers hide while a display is suspended. Header ordering must not run while its display is suspended.
