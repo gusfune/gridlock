@@ -272,3 +272,26 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 7. `kAXWindows` lists windows on other native desktops: Claude and WhatsApp showed `onscreen=false` while they were on another desktop of display 1. This is observed, but not yet proven. M2 must not place a window that is not onscreen on the managed desktop.
 8. Finder native tabs: "New Tab" creates a new `CGWindowID` at the same frame, onscreen at once. The previous tab leaves the `kAXWindows` list with no destroy event. When the window closes, every tab sends a destroy event. This matches the plan rule: a same-app window at the same frame replaces the window that went offscreen, in the same tab slot.
 9. During a native Space switch, the header order check failed twice, because the target window was offscreen. This agrees with the plan rule that headers hide while a display is suspended. Header ordering must not run while its display is suspended.
+
+## Next steps (resume here)
+
+Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the M0 spike app. M2 replaces its probes with the real engine. Keep `scripts/probe.swift` and the distributed-notification trigger, because the M2 integration tests drive the app the same way.
+
+Setup on a new machine or a fresh clone:
+
+1. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` and set your signing identity. Without it, the Accessibility grant resets on every build.
+2. Run `make run`, then grant Accessibility to Gridlock once.
+3. Run `make test` to check the package builds.
+
+M1 (next session): add a `Core` target to `Packages/GridlockKit` (`Sources/Core`, `Tests/CoreTests`). Core has no AppKit or AX imports. Scope:
+
+1. Model types: layout tree (`split(axis, ratios, children)` and `cell(id, name)`), cell contents (ordered window IDs and the active tab), rules, workspaces, and displays as plain values.
+2. Frame math: from a layout tree, a display frame, the gap, and the header height to one frame per cell and one header frame per cell. Include the `expand-h`, `expand-v`, and `zoom` frames, and the "covered" set (see "Concept model").
+3. The layout DSL parser for `h(0.6, cell:code, v(0.5, cell:web, cell:chat))`, with clear errors for bad input.
+4. Rule matching: bundle ID and optional title regex, giving a workspace and cell or `float`. Apply the "Assignment precedence" rules.
+5. The reducer `(State, Event) -> (State, [Effect])` for these events: window appeared (with role and subrole per findings 1 and 6), window gone, focus cell, move tab, swap, split, expand, zoom. Effects are set frame, raise, and show or hide header.
+6. Unit tests for each item above, including nested-tree expand frames and ratio rounding to whole points.
+
+M1 ends when `make test` passes with Core covering items 1 to 6. No window moves happen in M1. M2 connects Core to `GridlockAX` and applies M0 findings 1 to 9.
+
+Open decisions for later milestones: TOML (`TOMLKit`) versus JSON config (decide at M6), and a GitHub remote and CI (M7).
