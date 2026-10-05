@@ -22,6 +22,8 @@ targets:
         product: GridlockCore
       - package: GridlockKit
         product: GridlockEngine
+      - package: GridlockKit
+        product: GridlockHotkeys
     info:
       path: App/Info.plist
       properties:

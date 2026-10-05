@@ -8,6 +8,7 @@ import AppKit
 import GridlockAX
 import GridlockCore
 import GridlockEngine
+import GridlockHotkeys
 
 private enum Outcome {
   case pass
@@ -136,6 +137,48 @@ private func windowStack() -> [(id: WindowID, pid: Int32, bounds: CGRect)] {
   }
 }
 
+/// Returns the focused cell from the dump, such as `1/main`.
+private func focusedCell() -> String? {
+  dumpLines().first { $0.contains("dump: focus ") }?.components(separatedBy: "dump: focus ").last
+}
+
+/// Presses a chord such as `alt+ctrl+left` like a real keyboard. Carbon hotkeys and the Space
+/// switch shortcut only fire with separate modifier key-down events, and arrow keys need the fn
+/// and numeric-pad flags that real arrow keys carry.
+private func press(_ text: String) {
+  guard let chord = try? parseChord(text) else {
+    print("bad chord \(text)")
+    return
+  }
+  // Modifier, its flag, and its left-hand key code.
+  let modifierKeys: [(Modifiers, CGEventFlags, CGKeyCode)] = [
+    (.control, .maskControl, 59), (.option, .maskAlternate, 58), (.shift, .maskShift, 56),
+    (.command, .maskCommand, 55),
+  ].filter { chord.modifiers.contains($0.0) }
+  let held = modifierKeys.reduce(into: CGEventFlags()) { $0.insert($1.1) }
+  let arrows: Set<CGKeyCode> = [123, 124, 125, 126]
+  let key = CGKeyCode(chord.keyCode)
+  let keyFlags = arrows.contains(key) ? held.union([.maskSecondaryFn, .maskNumericPad]) : held
+  let source = CGEventSource(stateID: .hidSystemState)
+  func post(_ code: CGKeyCode, _ isDown: Bool, _ flags: CGEventFlags) {
+    let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown)
+    event?.flags = flags
+    event?.post(tap: .cghidEventTap)
+  }
+  var down = CGEventFlags()
+  for (_, flag, code) in modifierKeys {
+    down.insert(flag)
+    post(code, true, down)
+  }
+  post(key, true, keyFlags)
+  post(key, false, keyFlags)
+  for (_, flag, code) in modifierKeys.reversed() {
+    down.remove(flag)
+    post(code, false, down)
+  }
+  pause(0.2)
+}
+
 private func click(at point: CGPoint) {
   mouse(.mouseMoved, at: point)
   pause(0.2)
@@ -147,22 +190,6 @@ private func click(at point: CGPoint) {
 private func mouse(_ type: CGEventType, at point: CGPoint) {
   CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
     .post(tap: .cghidEventTap)
-}
-
-/// Switches Spaces like Control-Arrow on a real keyboard. The symbolic hotkey only fires with a
-/// separate Control key-down and the fn and numeric-pad flags that arrow keys carry.
-private func switchSpace(arrow: CGKeyCode) {
-  let source = CGEventSource(stateID: .hidSystemState)
-  let control: CGKeyCode = 59
-  let arrowFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
-  for (code, isDown, flags) in [
-    (control, true, CGEventFlags.maskControl), (arrow, true, arrowFlags), (arrow, false, arrowFlags),
-    (control, false, []),
-  ] {
-    let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown)
-    event?.flags = flags
-    event?.post(tap: .cghidEventTap)
-  }
 }
 
 // MARK: Checks
@@ -205,8 +232,15 @@ private struct Fixture {
     else {
       return .fail("no header panel at \(describe(mainHeader))")
     }
-    guard let window = stack.firstIndex(where: { $0.id == active }), panel < window else {
-      return .fail("header panel is not above the active window \(active)")
+    let isAbove = waitFor {
+      let stack = windowStack()
+      let panel = stack.firstIndex { $0.pid == gridlock.processIdentifier && isClose($0.bounds, mainHeader) }
+      let window = stack.firstIndex { $0.id == active }
+      return panel.flatMap { panel in window.map { panel < $0 } } ?? false
+    }
+    guard isAbove else {
+      let top = windowStack().prefix(8).map { "\($0.id)@\($0.pid) \(describe($0.bounds))" }
+      return .fail("header panel is not above the active window \(active); stack \(top)")
     }
     let line = dumpLines().first { $0.contains("dump: header 1/main") } ?? ""
     guard line.contains("Untitled"), line.contains("active 1") else {
@@ -277,6 +311,54 @@ private struct Fixture {
     return dumpState()["1/side"] == [moved] ? .pass : .fail("state \(dumpState())")
   }
 
+  /// The default hotkeys drive focus, move, tab cycle, jump to tab, zoom, and swap. The check ends
+  /// in the state the commands check left: one window per cell, focus on main.
+  func hotkeys() -> Outcome {
+    let all = windows(of: textEdit)
+    guard all.count == 2, let inSide = dumpState()["1/side"]?.first,
+      let inMain = dumpState()["1/main"]?.first,
+      let sideWindow = all.first(where: { $0.windowID == inSide }),
+      let mainWindow = all.first(where: { $0.windowID == inMain })
+    else {
+      return .fail("expected one TextEdit window per cell: \(dumpState())")
+    }
+    press("alt+right")
+    guard waitFor({ focusedCell() == "1/side" }) else {
+      return .fail("alt+right: focus \(focusedCell() ?? "none")")
+    }
+    press("alt+ctrl+left")
+    guard waitFor({ isClose(sideWindow.frame, main) }), dumpState()["1/main"] == [inMain, inSide] else {
+      return .fail("alt+ctrl+left: \(describe(sideWindow.frame)) \(dumpState())")
+    }
+    press("alt+tab")
+    guard waitFor({ activeWindow(of: "1/main") == inMain }) else {
+      return .fail("alt+tab: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
+    }
+    press("alt+ctrl+2")
+    guard waitFor({ activeWindow(of: "1/main") == inSide }) else {
+      return .fail("alt+ctrl+2: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
+    }
+    press("alt+f")
+    guard waitFor({ isClose(sideWindow.frame, zoom) }) else {
+      return .fail("alt+f: \(describe(sideWindow.frame))")
+    }
+    press("alt+f")
+    press("alt+ctrl+right")
+    guard waitFor({ isClose(sideWindow.frame, side) && isClose(mainWindow.frame, main) }) else {
+      return .fail("alt+ctrl+right: \(describe(sideWindow.frame))")
+    }
+    press("alt+shift+left")
+    guard waitFor({ isClose(sideWindow.frame, main) && isClose(mainWindow.frame, side) }) else {
+      return .fail("alt+shift+left: \(describe(sideWindow.frame)) \(describe(mainWindow.frame))")
+    }
+    press("alt+shift+right")
+    press("alt+left")
+    let isRestored = waitFor {
+      isClose(sideWindow.frame, side) && isClose(mainWindow.frame, main) && focusedCell() == "1/main"
+    }
+    return isRestored ? .pass : .fail("swap back: focus \(focusedCell() ?? "none") \(dumpState())")
+  }
+
   /// A closed window leaves the engine state, after its close animation ends.
   func windowClose() -> Outcome {
     guard let window = windows(of: textEdit).first, let id = window.windowID else {
@@ -323,9 +405,9 @@ private struct Fixture {
     CGWarpMouseCursorPosition(CGPoint(x: primary.midX, y: primary.midY))
     osascript("tell application \"TextEdit\" to activate")
     pause(0.3)
-    // Try the Space to the right, then the one to the left. Arrow key codes: 124 right, 123 left.
-    let away = [(CGKeyCode(124), CGKeyCode(123)), (123, 124)].first { arrows in
-      switchSpace(arrow: arrows.0)
+    // Try the Space to the right, then the one to the left.
+    let away = [("ctrl+right", "ctrl+left"), ("ctrl+left", "ctrl+right")].first { chords in
+      press(chords.0)
       return waitFor(timeout: 2) { !onscreenWindowIDs().contains(id) }
     }
     guard let away else {
@@ -335,7 +417,7 @@ private struct Fixture {
     window.setFrame(elsewhere)
     pause(1)
     let whileAway = window.frame
-    switchSpace(arrow: away.1)
+    press(away.1)
     guard waitFor({ onscreenWindowIDs().contains(id) }) else {
       return .fail("did not return to the managed Space")
     }
@@ -397,6 +479,7 @@ private func run() throws -> Bool {
     ("snap-back after an app move", fixture.snapBack),
     ("drag waits for mouse up", fixture.dragWaitsForMouseUp),
     ("move, focus, zoom commands", fixture.commands),
+    ("hotkeys", fixture.hotkeys),
     ("Space switch suspends and reconciles", fixture.spaceSwitch),
     ("window close leaves the state", fixture.windowClose),
     ("native tab takes the slot", fixture.nativeTab),

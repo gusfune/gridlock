@@ -3,6 +3,7 @@ import AppKit
 import GridlockAX
 import GridlockCore
 import GridlockEngine
+import GridlockHotkeys
 
 /// Owns the status item, the engine, the window tracker, and the Space sentinels.
 ///
@@ -12,6 +13,8 @@ import GridlockEngine
 /// Each display gets one workspace with that layout.
 /// `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits management
 /// to the listed apps, for safe manual tests. Without the key, Gridlock manages all regular apps.
+/// `defaults write dev.gridlock.Gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`
+/// overrides the default keymap. `none` removes a binding.
 @MainActor
 final class AppController: NSObject {
   /// Name of the distributed notification that sends a command. The object is the command text.
@@ -25,6 +28,7 @@ final class AppController: NSObject {
   private var engine: Engine?
   private var tracker: WindowTracker?
   private var overlay: HeaderOverlay?
+  private var hotkeys: HotkeyCenter?
 
   /// Builds the menu and starts the engine once the Accessibility grant exists.
   func start() {
@@ -79,9 +83,32 @@ final class AppController: NSObject {
     self.tracker = tracker
     self.overlay = overlay
     engine.start()
+    startHotkeys(engine)
     spaceChanged()
     tracker.start()
     gridlockLog("gridlock: engine started on \(state.displays.count) display(s)")
+  }
+
+  /// Registers the default keymap with the `hotkeys` overrides. A bad override keeps the defaults.
+  private func startHotkeys(_ engine: Engine) {
+    let overrides = UserDefaults.standard.dictionary(forKey: "hotkeys") as? [String: String] ?? [:]
+    let keymap: [KeyChord: Event]
+    do {
+      keymap = try parseKeymap(defaultKeymap, overrides: overrides)
+    } catch {
+      gridlockLog("hotkeys: invalid override, using defaults: \(error)")
+      keymap = (try? parseKeymap(defaultKeymap)) ?? [:]
+    }
+    let center = HotkeyCenter { [weak engine] event in
+      gridlockLog("hotkey: \(event)")
+      engine?.send(event)
+    }
+    let failed = center.register(keymap)
+    if !failed.isEmpty {
+      gridlockLog("hotkeys: taken by another app: \(failed.map(\.description).sorted())")
+    }
+    gridlockLog("hotkeys: \(keymap.count - failed.count) registered")
+    hotkeys = center
   }
 
   /// Builds the initial state from user defaults. See the type documentation.
@@ -165,6 +192,7 @@ final class AppController: NSObject {
   }
 
   @objc private func quit() {
+    hotkeys?.unregisterAll()
     tracker?.stop()
     NSApp.terminate(nil)
   }
@@ -186,38 +214,5 @@ final class AppController: NSObject {
         "dump: header \(header.cell.workspace)/\(header.cell.cell) at \(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height)) tabs \(header.tabs.map(\.title)) active \(header.activeIndex)"
       )
     }
-  }
-}
-
-/// Parses `focus:left`, `move:right`, `swap:up`, `split:h`, `expand:zoom`, `tab:next`, and similar.
-func parseCommand(_ text: String) -> Event? {
-  let parts = text.split(separator: ":", maxSplits: 1).map(String.init)
-  guard parts.count == 2 else {
-    return nil
-  }
-  let directions: [String: Direction] = ["left": .left, "right": .right, "up": .up, "down": .down]
-  switch (parts[0], parts[1]) {
-  case ("focus", let value):
-    return directions[value].map(Event.focusCell)
-  case ("move", let value):
-    return directions[value].map(Event.moveTab)
-  case ("swap", let value):
-    return directions[value].map(Event.swap)
-  case ("split", "h"):
-    return .split(.horizontal)
-  case ("split", "v"):
-    return .split(.vertical)
-  case ("expand", "h"):
-    return .expand(.horizontal)
-  case ("expand", "v"):
-    return .expand(.vertical)
-  case ("expand", "zoom"):
-    return .expand(.zoom)
-  case ("tab", "next"):
-    return .cycleTab(1)
-  case ("tab", "prev"):
-    return .cycleTab(-1)
-  default:
-    return nil
   }
 }

@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 in progress: header overlay done (55 unit tests, 8 end-to-end checks); hotkeys next. M4–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys (62 unit tests, 9 end-to-end checks). M4–M7 not started.
 
 ## Context
 
@@ -336,4 +336,12 @@ M3 slice 1 result (header overlay):
 - Commands: `tab:next` and `tab:prev`. `dump` also logs one `dump: header` line per visible header.
 - End-to-end: the new check finds the Gridlock panel at the main header frame and above the active TextEdit window, reads both tab titles from the dump, clicks the first tab, and checks the active window changes and TextEdit stays frontmost. All 8 checks pass two runs in a row.
 
-Next in M3: global hotkeys from the keybinding table (Carbon `RegisterEventHotKey`, no dependency), and a manual look at the header styling on a real desktop.
+M3 slice 2 result (hotkeys, M3 done):
+
+- New module `GridlockHotkeys` (`Sources/Hotkeys`). `parseChord` reads `alt+shift+left` (modifiers `alt`/`option`, `shift`, `ctrl`, `cmd`; ANSI key positions). `parseCommand` (moved from the app) is the one command grammar for hotkeys, the command notification, and overrides. It adds `tab:next`, `tab:prev`, and `tab:1..9`. `defaultKeymap` holds the PLAN.md table except float, workspaces, and reload (M4–M6). `HotkeyCenter` registers the chords with Carbon `RegisterEventHotKey`. That needs no extra permission, and the key does not reach the frontmost app.
+- Core: `Event.jumpToTab(index)` for the focused cell. `Event` is now `Hashable`.
+- App: registers 28 hotkeys at engine start and logs chords that another app holds. Stopgap overrides until M6: `defaults write dev.gridlock.Gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`. `none` removes a binding. An invalid override set falls back to the defaults and is logged.
+- Known cost of the default table: while Gridlock runs, `alt+←/→` no longer moves by word in text fields, and `alt+e`, `alt+-`, `alt+\` no longer type `´`, `–`, `«`. Use the `hotkeys` overrides to free a chord.
+- End-to-end: the new hotkeys check posts real key events (separate modifier key-downs, and fn plus numeric-pad flags on arrows, the same as the Space switch shortcut) for focus, move tab, next tab, jump to tab, zoom, and swap, and checks frames and the dump. All 9 checks pass three runs in a row.
+- Visual check (2026-10-05, screenshot): headers show the app icon and title per tab, the active tab highlight, the right-hand controls, the accent border on the focused cell, and a header per new cell after `split:v`. An empty cell shows its name.
+- A header panel can be briefly below its window right after the app raises it, until the next engine change reorders the panels. The header and its window do not overlap, so it does not show. The end-to-end check waits for the order to settle.
