@@ -130,7 +130,7 @@ public final class WindowTracker: NSObject {
   private func handle(_ event: WindowEvent, element: AXElement, pid: Int32, bundleID: String) {
     switch event {
     case .windowCreated:
-      observers[pid]?.watchDestroyed(element)
+      observers[pid]?.watchWindow(element)
       read(element, pid: pid) { [weak self] read in
         guard let self else {
           return
@@ -147,6 +147,15 @@ public final class WindowTracker: NSObject {
         try? await Task.sleep(for: Self.destroyRecheckDelay)
         self?.checkGone(pid: pid)
       }
+    case .titleChanged:
+      backend.executor(for: pid).run(
+        { element.windowID.map { ($0, element.title ?? "") } },
+        then: { [weak self] result in
+          guard let (id, title) = result else {
+            return
+          }
+          self?.engine.titleChanged(id, title: title)
+        })
     case .focusedWindowChanged:
       read(element, pid: pid) { [weak self] read in
         guard let self else {

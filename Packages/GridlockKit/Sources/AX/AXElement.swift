@@ -151,6 +151,17 @@ public struct AXElement: @unchecked Sendable {
     AXUIElementPerformAction(raw, kAXRaiseAction as CFString)
   }
 
+  /// Makes the window the main window of its app, raises it, and brings the app to the front.
+  ///
+  /// `NSRunningApplication.activate()` from a background app can be refused on macOS 14 and later.
+  /// The AX frontmost attribute is not subject to that rule.
+  public func focus(pid: pid_t) {
+    AXUIElementSetAttributeValue(raw, kAXMainAttribute as CFString, kCFBooleanTrue)
+    raise()
+    AXUIElementSetAttributeValue(
+      AXElement.application(pid: pid).raw, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+  }
+
   private func value(_ attribute: String) -> CFTypeRef? {
     var result: CFTypeRef?
     guard AXUIElementCopyAttributeValue(raw, attribute as CFString, &result) == .success else {

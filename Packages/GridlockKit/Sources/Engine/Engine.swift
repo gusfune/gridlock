@@ -15,17 +15,24 @@ import GridlockCore
 ///   then anchored at the cell top-left at the accepted size. That size is reused for the same
 ///   cell size, so there is no resize loop.
 /// - Unmanaged windows: offscreen, full-screen, and windows on a suspended display are not placed.
+/// - Focus: after a command, the active window of the focused cell takes keyboard focus.
 @MainActor
 public final class Engine {
   /// The unexpected moves the engine writes back for one placement before it gives up.
   public static let maxSnapBacks = 3
 
   public private(set) var state: State
+  /// Called after every change that the header overlay shows.
+  public var onChange: (() -> Void)?
   private let backend: WindowBackend
   private let log: (String) -> Void
 
   /// Owner process of each managed window.
   private var owners: [WindowID: Int32] = [:]
+  /// The app and the current title of each managed window, for the headers.
+  private var infos: [WindowID: WindowInfo] = [:]
+  /// The header frame of each visible cell, from the Core header effects.
+  private var headerFrames: [CellRef: CGRect] = [:]
   /// Placement of each managed window on a visible workspace.
   private var placements: [WindowID: Placement] = [:]
   /// Writes sent and not yet completed, per window. Kept apart from `placements`, because a new
@@ -48,11 +55,40 @@ public final class Engine {
     self.log = log
   }
 
+  /// Shows the headers of the initial state. Call once, before the tracker starts.
+  public func start() {
+    apply(initialEffects(for: state))
+    onChange?()
+  }
+
   /// Applies a Core event, such as a command, and writes the resulting effects.
   public func send(_ event: Event) {
     let (next, effects) = reduce(state, event)
     state = next
     apply(effects)
+    if event.isCommand, let window = state.focus.flatMap(state.contents)?.active {
+      backend.focus(window)
+    }
+    onChange?()
+  }
+
+  /// The headers to show: visible cells on displays that are not suspended, in stable order.
+  public var headers: [Header] {
+    headerFrames.keys.sorted().compactMap { ref in
+      guard let frame = headerFrames[ref], let contents = state.contents(of: ref),
+        let workspace = state.workspaces.first(where: { $0.name == ref.workspace }),
+        !suspended.contains(workspace.display)
+      else {
+        return nil
+      }
+      let tabs = contents.windows.map { id in
+        Header.Tab(id: id, bundleID: infos[id]?.bundleID ?? "", title: infos[id]?.title ?? "")
+      }
+      return Header(
+        cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
+        activeIndex: contents.activeIndex, isFocused: state.focus == ref,
+        isOverflowing: contents.active.map { overflows[$0] != nil } ?? false)
+    }
   }
 
   // MARK: OS events
@@ -70,11 +106,15 @@ public final class Engine {
       log("engine: window \(id) replaces native tab \(old)")
       forget(old)
       owners[id] = snapshot.pid
+      infos[id] = snapshot.info
       send(.windowReplaced(old: old, new: id))
       return
     }
+    infos[id] = snapshot.info
     send(.windowAppeared(snapshot.info))
-    if state.cell(of: id) != nil {
+    if state.cell(of: id) == nil {
+      infos[id] = nil
+    } else {
       owners[id] = snapshot.pid
       log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
     }
@@ -86,6 +126,17 @@ public final class Engine {
     if owners[snapshot.info.id] != nil {
       send(.windowFocused(snapshot.info.id))
     }
+  }
+
+  /// Updates the tab title of a managed window.
+  public func titleChanged(_ id: WindowID, title: String) {
+    guard let info = infos[id], info.title != title else {
+      return
+    }
+    infos[id] = WindowInfo(
+      id: id, bundleID: info.bundleID, title: title, role: info.role, subrole: info.subrole,
+      hasZoomButton: info.hasZoomButton)
+    onChange?()
   }
 
   /// Checks which windows of `pid` still exist (M0 finding 4: a destroy event has no window ID).
@@ -153,6 +204,7 @@ public final class Engine {
       return
     }
     log("engine: display \(display) \(isSuspended ? "suspended" : "resumed")")
+    defer { onChange?() }
     guard !isSuspended else {
       suspended.insert(display)
       return
@@ -178,9 +230,10 @@ public final class Engine {
         write(id)
       case .raise(let id):
         backend.raise(id)
-      case .showHeader, .hideHeader:
-        // The header overlay comes in M3.
-        break
+      case .showHeader(let ref, let frame):
+        headerFrames[ref] = frame
+      case .hideHeader(let ref):
+        headerFrames[ref] = nil
       }
     }
   }
@@ -218,6 +271,7 @@ public final class Engine {
     case .retry where isTooBig:
       log("engine: window \(id) overflows its cell: requested \(requested.size), accepted \(actual.size)")
       overflows[id] = (requested.size, actual.size)
+      onChange?()
       placement.attempt = .anchored
       placements[id] = placement
       write(id)
@@ -265,6 +319,7 @@ public final class Engine {
 
   private func forget(_ id: WindowID) {
     owners[id] = nil
+    infos[id] = nil
     placements[id] = nil
     overflows[id] = nil
     dragged.remove(id)
@@ -309,5 +364,17 @@ extension CGRect {
   func isClose(to other: CGRect) -> Bool {
     abs(minX - other.minX) <= 1 && abs(minY - other.minY) <= 1 && abs(maxX - other.maxX) <= 1
       && abs(maxY - other.maxY) <= 1
+  }
+}
+
+extension Event {
+  /// `true` for user commands. After a command, the focused cell's active window takes focus.
+  fileprivate var isCommand: Bool {
+    switch self {
+    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced:
+      false
+    case .focus, .selectTab, .cycleTab, .focusCell, .moveTab, .swap, .split, .expand:
+      true
+    }
   }
 }

@@ -5,6 +5,7 @@ import ApplicationServices
 public enum WindowEvent: Sendable {
   case windowCreated
   case elementDestroyed
+  case titleChanged
   case focusedWindowChanged
   case windowMoved
   case windowResized
@@ -45,13 +46,16 @@ public final class AppObserver {
       AXObserverAddNotification(created, app.raw, name as CFString, refcon)
     }
     for window in app.windows {
-      watchDestroyed(window)
+      watchWindow(window)
     }
   }
 
-  /// Subscribes to the destroy notification of one window. AX sends it per element only.
-  public func watchDestroyed(_ window: AXElement) {
-    AXObserverAddNotification(observer, window.raw, kAXUIElementDestroyedNotification as CFString, refcon)
+  /// Subscribes to the destroy and title-change notifications of one window.
+  /// AX sends both per element only. A repeated call for the same element is harmless.
+  public func watchWindow(_ window: AXElement) {
+    for name in [kAXUIElementDestroyedNotification, kAXTitleChangedNotification] {
+      AXObserverAddNotification(observer, window.raw, name as CFString, refcon)
+    }
   }
 
   /// Removes the run loop source. Call this before the owner releases the observer.
@@ -66,6 +70,8 @@ public final class AppObserver {
       event = .windowCreated
     case kAXUIElementDestroyedNotification:
       event = .elementDestroyed
+    case kAXTitleChangedNotification:
+      event = .titleChanged
     case kAXFocusedWindowChangedNotification:
       event = .focusedWindowChanged
     case kAXWindowMovedNotification:

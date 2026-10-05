@@ -15,6 +15,8 @@ public protocol WindowBackend: AnyObject {
   func readFrame(of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void)
   /// Brings the window to the front of its app.
   func raise(_ window: WindowID)
+  /// Raises the window and makes its app frontmost, so it takes keyboard focus.
+  func focus(_ window: WindowID)
   /// `true` while the window server knows the window, onscreen or not.
   func exists(_ window: WindowID) -> Bool
   /// `true` when the window is onscreen on the current desktop.

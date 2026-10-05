@@ -14,6 +14,7 @@ private final class FakeBackend: WindowBackend {
   var gone: Set<WindowID> = []
   var writes: [WindowWrite] = []
   var raises: [WindowID] = []
+  var focused: [WindowID] = []
   private var pending: [@MainActor () -> Void] = []
 
   func setFrame(
@@ -42,6 +43,10 @@ private final class FakeBackend: WindowBackend {
 
   func raise(_ window: WindowID) {
     raises.append(window)
+  }
+
+  func focus(_ window: WindowID) {
+    focused.append(window)
   }
 
   func exists(_ window: WindowID) -> Bool {
@@ -241,5 +246,46 @@ struct EngineTests {
     backend.flush()
     #expect(backend.writes.count == 2)
     #expect(backend.frames[1] == codeWindow)
+  }
+
+  @Test("headers show the cell tabs, the focus, and live titles; a suspended display hides them")
+  func headers() throws {
+    let (engine, backend) = try makeEngine()
+    var changes = 0
+    engine.onChange = { changes += 1 }
+    engine.start()
+    #expect(engine.headers.map(\.cell.cell) == ["chat", "code"])
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2))
+    backend.flush()
+    engine.titleChanged(1, title: "main.swift")
+    let header = try #require(engine.headers.first { $0.cell == code })
+    #expect(header.tabs.map(\.title) == ["main.swift", "w2"])
+    #expect(header.activeWindow == 2 && header.isFocused && !header.isOverflowing)
+    #expect(header.frame == CGRect(x: 8, y: 8, width: 488, height: 24))
+    #expect(changes == 4)
+    engine.setSuspended("main", true)
+    #expect(engine.headers.isEmpty)
+  }
+
+  @Test("a command gives keyboard focus to the active window of the focused cell; OS events do not")
+  func commandFocus() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, app: "com.tinyspeck.slackmacgap"))
+    #expect(backend.focused.isEmpty)
+    engine.send(.focusCell(.right))
+    engine.send(.selectTab(code, index: 0))
+    #expect(backend.focused == [2, 1])
+  }
+
+  @Test("the header of an overflowing window shows the badge")
+  func overflowBadge() throws {
+    let (engine, backend) = try makeEngine()
+    backend.minimumSizes[1] = CGSize(width: 668, height: 400)
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    #expect(engine.headers.first { $0.cell == code }?.isOverflowing == true)
   }
 }
