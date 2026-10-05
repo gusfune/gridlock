@@ -16,6 +16,9 @@ private final class FakeBackend: WindowBackend {
   var raises: [WindowID] = []
   var focused: [WindowID] = []
   var minimized: Set<WindowID> = []
+  var closed: [WindowID] = []
+  /// The title-bar buttons relative to the window origin. A window not in the map has none.
+  var buttons: [WindowID: CGRect] = [:]
   private var pending: [@MainActor () -> Void] = []
 
   func setFrame(
@@ -64,6 +67,17 @@ private final class FakeBackend: WindowBackend {
 
   func isOnscreen(_ window: WindowID) -> Bool {
     !offscreen.contains(window)
+  }
+
+  func readTitleBarButtons(of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
+  {
+    pending.append { [self] in
+      completion(buttons[window])
+    }
+  }
+
+  func close(_ window: WindowID) {
+    closed.append(window)
   }
 
   /// Runs queued completions, including those queued by earlier completions.
@@ -433,6 +447,42 @@ struct EngineTests {
     #expect(engine.state.cell(of: 7) == chat)
     #expect(engine.state.cell(of: 5) == code)
     #expect(engine.managedWindow(7)?.pid == 100)
+  }
+
+  @Test("the title-bar block follows the active window and hides while it moves or is parked")
+  func titleBarBlock() throws {
+    let (engine, backend) = try makeEngine()
+    let offset = CGRect(x: 8, y: 6, width: 52, height: 14)
+    backend.buttons = [1: offset, 2: offset]
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, app: "com.tinyspeck.slackmacgap"))
+    engine.windowAppeared(snapshot(3))
+    backend.flush()
+    let block = { (ref: CellRef) in engine.headers.first { $0.cell == ref }?.titleBarButtons }
+    #expect(block(chat) == offset.offsetBy(dx: chatWindow.minX, dy: chatWindow.minY))
+    // Window 3 is the active tab of code and has no buttons.
+    #expect(block(code) == nil)
+    engine.send(.selectTab(code, index: 0))
+    backend.flush()
+    #expect(block(code) == offset.offsetBy(dx: codeWindow.minX, dy: codeWindow.minY))
+    // A write in flight hides the block until the app answers.
+    engine.send(.swapCells(code, to: chat))
+    #expect(block(code) == nil)
+    backend.flush()
+    #expect(block(chat) == offset.offsetBy(dx: chatWindow.minX, dy: chatWindow.minY))
+    engine.send(.activateWorkspace("mail"))
+    backend.flush()
+    #expect(engine.headers.allSatisfy { $0.titleBarButtons == nil })
+  }
+
+  @Test("close presses the close button of a managed window only")
+  func close() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.close(1)
+    engine.close(9)
+    #expect(backend.closed == [1])
   }
 
   @Test("a floated window is not snapped back, and comes back when toggled again")

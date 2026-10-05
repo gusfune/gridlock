@@ -25,6 +25,13 @@ private let finder = "com.apple.finder"
 private let layoutSource = "h(0.6, cell:main, cell:side)"
 private let settings = FrameSettings(gap: 8, headerHeight: 24)
 private let gridlockID = "dev.gridlock.Gridlock"
+/// The width of the close, minimize, and zoom group at the left of a header (M8): three 20-pt
+/// buttons, 4 pt of space after them, and the 4-pt header padding.
+private let windowControlsWidth: CGFloat = 68
+/// The center of a window control in a header, from 0 (close) to 2 (zoom).
+private func windowControl(_ index: Int, in header: CGRect) -> CGPoint {
+  CGPoint(x: header.minX + 4 + 10 + 20 * CGFloat(index), y: header.midY)
+}
 private let elsewhere = CGRect(x: 200, y: 200, width: 500, height: 400)
 private let logURL = FileManager.default.homeDirectoryForCurrentUser
   .appending(path: "Library/Logs/Gridlock/gridlock.log")
@@ -553,13 +560,72 @@ private struct Fixture {
       return .fail("header dump: \(line)")
     }
     let second = activeWindow(of: "1/main")
-    click(at: CGPoint(x: mainHeader.minX + 40, y: mainHeader.midY))
+    click(at: CGPoint(x: mainHeader.minX + windowControlsWidth + 40, y: mainHeader.midY))
     guard waitFor({ activeWindow(of: "1/main") != second }) else {
       return .fail("tab click did not change the active window")
     }
     let isFrontmost = waitFor { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == textEdit }
     let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
     return isFrontmost ? .pass : .fail("\(frontmost) is frontmost after the tab click, not TextEdit")
+  }
+
+  /// A panel covers the TextEdit title-bar buttons: a click on zoom does not change the frame, and
+  /// the panel follows the window back after a workspace switch.
+  func titleBarBlock() -> Outcome {
+    guard let gridlock = gridlockApp(), let id = activeWindow(of: "1/main"),
+      let window = windows(of: textEdit).first(where: { $0.windowID == id })
+    else {
+      return .fail("Gridlock is not running or main is empty")
+    }
+    let covering = { () -> CGRect? in
+      guard let button = window.element(for: kAXZoomButtonAttribute)?.frame else {
+        return nil
+      }
+      let stack = windowStack()
+      let panel = stack.firstIndex {
+        $0.pid == gridlock.processIdentifier && $0.bounds.contains(button) && $0.bounds.height < 60
+      }
+      let below = stack.firstIndex { $0.id == id }
+      return panel.flatMap { panel in below.map { panel < $0 ? button : nil } } ?? nil
+    }
+    guard waitFor({ covering() != nil }), let button = covering() else {
+      return .fail("no panel over the buttons of window \(id)")
+    }
+    click(at: CGPoint(x: button.midX, y: button.midY))
+    let start = Date()
+    while Date().timeIntervalSince(start) < 1.5 {
+      guard isClose(window.frame, main) else {
+        return .fail("the zoom click changed the frame to \(describe(window.frame))")
+      }
+      pause(0.05)
+    }
+    send("workspace:2")
+    pause(1)
+    send("workspace:1")
+    return waitFor({ covering() != nil })
+      ? .pass : .fail("no panel over the buttons after a workspace switch")
+  }
+
+  /// The header minimize button shows the next tab; the zoom button zooms the cell and back.
+  func headerWindowButtons() -> Outcome {
+    guard let before = activeWindow(of: "1/main") else {
+      return .fail("main is empty")
+    }
+    click(at: windowControl(1, in: mainHeader))
+    guard waitFor({ activeWindow(of: "1/main").map { $0 != before } ?? false }) else {
+      return .fail("minimize did not show the next tab")
+    }
+    guard let window = windows(of: textEdit).first(where: { $0.windowID == activeWindow(of: "1/main") }),
+      isClose(window.frame, main)
+    else {
+      return .fail("the next tab is not at the main frame")
+    }
+    click(at: windowControl(2, in: mainHeader))
+    guard waitFor({ isClose(window.frame, zoom) }) else {
+      return .fail("zoom gave \(describe(window.frame)), not \(describe(zoom))")
+    }
+    send("expand:zoom")
+    return waitFor { isClose(window.frame, main) } ? .pass : .fail("zoom did not toggle back")
   }
 
   /// An app-initiated move snaps back.
@@ -621,7 +687,7 @@ private struct Fixture {
     guard tabs.contains("active 1") else {
       return .fail("side header after the drop: \(tabs)")
     }
-    let secondTab = CGPoint(x: sideHeader.minX + 4 + 220 * 1.5, y: sideHeader.midY)
+    let secondTab = CGPoint(x: sideHeader.minX + windowControlsWidth + 220 * 1.5, y: sideHeader.midY)
     drag(from: secondTab, to: CGPoint(x: mainHeader.midX, y: mainHeader.midY))
     guard waitFor({ isClose(mainWindow.frame, main) && dumpState()["1/main"] == [inMain] }) else {
       return .fail("tab drop gave \(describe(mainWindow.frame)) \(dumpState())")
@@ -726,10 +792,16 @@ private struct Fixture {
 
   /// A closed window leaves the engine state, after its close animation ends.
   func windowClose() -> Outcome {
-    guard let window = windows(of: textEdit).first, let id = window.windowID else {
-      return .fail("no TextEdit window")
+    // The header close button (M8) presses the AX close button of the active window.
+    let sideHeader = CGRect(x: side.minX, y: mainHeader.minY, width: side.width, height: mainHeader.height)
+    let textEditIDs = Set(windows(of: textEdit).compactMap(\.windowID))
+    let target = [("1/main", mainHeader), ("1/side", sideHeader)].lazy.compactMap { cell, header in
+      activeWindow(of: cell).flatMap { textEditIDs.contains($0) ? ($0, header) : nil }
+    }.first
+    guard let (id, header) = target else {
+      return .fail("no TextEdit window is the active tab of a cell")
     }
-    osascript("tell application \"TextEdit\" to close front window saving no")
+    click(at: windowControl(0, in: header))
     let isGone = waitFor(timeout: 3) { !dumpState().values.contains { $0.contains(id) } }
     return isGone ? .pass : .fail("window \(id) still in state \(dumpState())")
   }
@@ -855,6 +927,8 @@ private func run() throws -> Bool {
   let checks: [(String, () -> Outcome)] = [
     ("placement at start", fixture.placementAtStart),
     ("header panel, tabs, and tab click", fixture.header),
+    ("title-bar buttons are blocked", fixture.titleBarBlock),
+    ("header minimize and zoom buttons", fixture.headerWindowButtons),
     ("snap-back after an app move", fixture.snapBack),
     ("drag waits for mouse up", fixture.dragWaitsForMouseUp),
     ("move, focus, zoom commands", fixture.commands),

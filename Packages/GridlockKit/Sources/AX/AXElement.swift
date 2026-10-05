@@ -140,6 +140,23 @@ public struct AXElement: @unchecked Sendable {
     return current
   }
 
+  /// The union of the close, minimize, and zoom (or full-screen) button frames in AX space, or
+  /// `nil` when the window has none of these buttons, for example an app that draws its own title bar.
+  public var titleBarButtonsFrame: CGRect? {
+    let attributes = [
+      kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute,
+      kAXFullScreenButtonAttribute,
+    ]
+    let frames = attributes.compactMap { element(for: $0)?.frame }.filter { !$0.isEmpty }
+    return frames.dropFirst().reduce(frames.first) { $0?.union($1) }
+  }
+
+  /// Presses the close button of the window. Returns `false` when the window has none.
+  @discardableResult
+  public func pressCloseButton() -> Bool {
+    element(for: kAXCloseButtonAttribute)?.press() == .success
+  }
+
   /// Performs the press action (a click on a button or a menu item).
   @discardableResult
   public func press() -> AXError {
@@ -175,6 +192,15 @@ public struct AXElement: @unchecked Sendable {
       return nil
     }
     return result
+  }
+
+  /// The element in an attribute, such as `kAXZoomButtonAttribute`, or `nil` when it has none.
+  public func element(for attribute: String) -> AXElement? {
+    guard let raw = value(attribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+      return nil
+    }
+    // The type ID check above guarantees the cast.
+    return AXElement(raw as! AXUIElement)
   }
 
   private func string(_ attribute: String) -> String? {

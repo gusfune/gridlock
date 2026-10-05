@@ -90,6 +90,29 @@ public final class AXWindowBackend: WindowBackend {
     executor(for: pid).run({ element.focus(pid: pid) }, then: { _ in })
   }
 
+  public func readTitleBarButtons(
+    of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void
+  ) {
+    guard let (pid, element) = windows[window] else {
+      DispatchQueue.main.async { completion(nil) }
+      return
+    }
+    executor(for: pid).run(
+      { () -> CGRect? in
+        guard let buttons = element.titleBarButtonsFrame, let frame = element.frame else {
+          return nil
+        }
+        return buttons.offsetBy(dx: -frame.minX, dy: -frame.minY)
+      }, then: completion)
+  }
+
+  public func close(_ window: WindowID) {
+    guard let (pid, element) = windows[window] else {
+      return
+    }
+    executor(for: pid).run({ element.pressCloseButton() }, then: { _ in })
+  }
+
   public func exists(_ window: WindowID) -> Bool {
     windowExists(window)
   }

@@ -46,6 +46,9 @@ public final class Engine {
   private var infos: [WindowID: WindowInfo] = [:]
   /// The header frame of each visible cell, from the Core header effects.
   private var headerFrames: [CellRef: CGRect] = [:]
+  /// Where the close, minimize, and zoom buttons sit, relative to the window origin (PLAN.md
+  /// "Title-bar buttons"). A window without the buttons maps to `nil`.
+  private var titleBarButtons: [WindowID: CGRect?] = [:]
   /// Placement of each managed window on a visible workspace.
   private var placements: [WindowID: Placement] = [:]
   /// Writes sent and not yet completed, per window. Kept apart from `placements`, because a new
@@ -113,8 +116,43 @@ public final class Engine {
       return Header(
         cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
-        isOverflowing: contents.active.map { overflows[$0] != nil } ?? false)
+        isOverflowing: contents.active.map { overflows[$0] != nil } ?? false,
+        titleBarButtons: contents.active.flatMap(buttonFrame))
     }
+  }
+
+  /// The title-bar buttons of `id` in AX space, while the window sits still at its placement.
+  private func buttonFrame(of id: WindowID) -> CGRect? {
+    guard let offset = titleBarButtons[id] ?? nil, let placement = placements[id], !placement.isParked,
+      dragged[id] == nil, inFlight[id, default: 0] == 0
+    else {
+      return nil
+    }
+    return offset.offsetBy(dx: placement.expected.minX, dy: placement.expected.minY)
+  }
+
+  /// Reads the title-bar buttons of a managed window once.
+  private func readTitleBarButtons(of id: WindowID) {
+    guard titleBarButtons[id] == nil else {
+      return
+    }
+    titleBarButtons[id] = .some(nil)
+    backend.readTitleBarButtons(of: id) { [weak self] offset in
+      guard let self, self.owners[id] != nil, let offset else {
+        return
+      }
+      self.titleBarButtons[id] = offset
+      self.onChange?()
+    }
+  }
+
+  /// Presses the close button of a managed window. The tracker then reports the window as gone.
+  public func close(_ id: WindowID) {
+    guard owners[id] != nil else {
+      return
+    }
+    log("engine: close window \(id)")
+    backend.close(id)
   }
 
   /// The cell frame of `dropTarget`, for the drop preview.
@@ -196,6 +234,7 @@ public final class Engine {
       owners[id] = snapshot.pid
       infos[id] = snapshot.info
       send(.windowReplaced(old: old, new: id))
+      readTitleBarButtons(of: id)
       return
     }
     // Owner and info come first: a rule for a hidden workspace parks the window at once, and the
@@ -209,6 +248,7 @@ public final class Engine {
       owners[id] = nil
     } else {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
+      readTitleBarButtons(of: id)
     }
   }
 
@@ -404,6 +444,10 @@ public final class Engine {
       } else if hideRecords.removeValue(forKey: id) != nil {
         saveHideRecords()
       }
+      if !placement.isParked, inFlight[id, default: 0] == 0, titleBarButtons[id] ?? nil != nil {
+        // The window sits still now, so its title-bar block can show at the new frame.
+        onChange?()
+      }
     }
   }
 
@@ -497,6 +541,7 @@ public final class Engine {
     infos[id] = nil
     placements[id] = nil
     overflows[id] = nil
+    titleBarButtons[id] = nil
     dragged[id] = nil
   }
 

@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers. M5 done: workspaces, parking, display remap, and window recovery (82 unit tests, 15 end-to-end checks). M6 done: TOML config with hot reload, `state.json` layouts and restore hints, menu, and setup checks (104 unit tests, 18 end-to-end checks). M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers. M5 done: workspaces, parking, display remap, and window recovery (82 unit tests, 15 end-to-end checks). M6 done: TOML config with hot reload, `state.json` layouts and restore hints, menu, and setup checks (104 unit tests, 18 end-to-end checks). M7 done: title-bar button block, CI, release script, cask template, README. M8 done: header close, minimize, and zoom (106 unit tests, 20 end-to-end checks). Publishing waits for a GitHub repo and notary credentials.
 
 ## Context
 
@@ -227,6 +227,21 @@ Magnet and Gridlock cannot share these chords. Carbon does not report a chord th
 
 The first table (Omarchy vocabulary, `alt` as Super) was replaced because `alt` chords take word navigation (`alt+←/→`) and typed characters (`alt+e`, `alt+-`, `alt+\`) from every app.
 
+## Title-bar buttons
+
+The macOS close, minimize, and zoom buttons conflict with the tiling model. Minimize takes a window out of its cell, and zoom and full screen fight the cell frame. Gridlock replaces them in two steps.
+
+M7, block:
+
+- For each managed window that has the buttons, Gridlock shows a small panel over the button group. The panel takes the clicks, so the buttons under it do nothing, and the pointer over it is `NSCursor.operationNotAllowed`.
+- The panel position comes from the AX button attributes (`kAXCloseButtonAttribute`, `kAXMinimizeButtonAttribute`, `kAXZoomButtonAttribute`): the union of their frames, plus a few points of margin. A window without these attributes gets no panel. This covers apps that draw their own title bar.
+- The panels use the header machinery: one non-activating panel per visible window, ordered above its window, moved with the window, and hidden while the window is parked, floating, or in native full screen.
+- A non-activating panel of a background app gets no cursor rects, so the cursor change uses an `NSTrackingArea` with `.cursorUpdate` and `.activeAlways`.
+- Not blocked: keyboard shortcuts (`cmd+W`, `cmd+M`, `ctrl+cmd+F`) and the Window menu. The engine already handles a window that closes. A window minimized from the keyboard stays the open M5 gap (`wasMinimizedByUser`).
+- Tests: the end-to-end fixture checks that a click on the TextEdit zoom button leaves the window frame unchanged, and that the panel is over the button group after a move and after a workspace switch.
+
+M8, replace: Gridlock draws its own close, minimize, and zoom controls, probably in the cell header next to the tabs. Close sends `AXPress` to the AX close button. Minimize hides the window as an inactive tab. Zoom maps to the Gridlock zoom expansion. The M7 block panel stays over the macOS buttons.
+
 ## Milestones
 
 1. **M0 spike (2–3 days)**: request Accessibility permission, list windows, move and resize one, receive `kAXWindowCreated`. Also test: cross-app panel ordering with `orderWindow(.above, relativeTo:)`, the native-tab onscreen heuristic in Finder and Terminal, the min-size read-back, and the `isOnActiveSpace` sentinel when you leave and return to the managed desktop with empty cells. Sign with a stable development identity. The TCC Accessibility grant is tied to the code signature, so ad-hoc rebuilds lose the permission on every build.
@@ -236,7 +251,8 @@ The first table (Omarchy vocabulary, `alt` as Super) was replaced because `alt` 
 5. **M4 Mouse**: drag-to-assign with preview, drag tab between headers, drag header to swap.
 6. **M5 Workspaces + multi-display**: parking-corner selection, per-display workspace sets, display hotplug remap, orderly-quit restore, `Restore all windows`, startup reconciliation.
 7. **M6 Config + persistence**: TOML hot reload with last-valid fallback, `state.json` per "State ownership", restore-hint matching, menu-bar UI, onboarding checks.
-8. **M7 Release**: GitHub Actions build, Developer ID signing and notarization (optional for personal use, but it avoids Gatekeeper friction), personal Homebrew tap cask, README.
+8. **M7 Release**: GitHub Actions build, Developer ID signing and notarization (optional for personal use, but it avoids Gatekeeper friction), personal Homebrew tap cask, README, and a block on the macOS title-bar buttons (see "Title-bar buttons").
+9. **M8 Gridlock window buttons**: Gridlock's own close, minimize, and zoom controls replace the blocked macOS buttons (see "Title-bar buttons").
 
 ## Risks
 
@@ -291,7 +307,7 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 
 ## Next steps (resume here)
 
-Current state: M6 is done (see "M6 result" at the end). Next is M7. The M1 notes below are history.
+Current state: M8 is done (see "M7 result" and "M8 result" at the end). Next: create the GitHub repo and the tap, store notary credentials, and tag `v0.1.0`. Open items: ratio drag, `wasMinimizedByUser`. The M1 notes below are history.
 
 Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the real app (M2). The M0 probes are removed. The section "M0 spike: how to run and results" describes the old spike commands and log path; use the M2 commands below.
 
@@ -396,3 +412,18 @@ M6 result (config and persistence, M6 done):
 - Setup checks (menu and log): Accessibility, "Displays have separate Spaces" off with two or more displays, Stage Manager off, edge tiling off, and a safe parking corner per display. A failing check opens its System Settings pane.
 - End-to-end: three new checks (hot reload of a ratio, an invalid file keeps the last valid config, and a split that survives a restart and an unchanged reload, returns its window through a restore hint, and drops after a TOML layout edit). The fixture writes its own `gridlock.toml` and starts with an empty `state.json`, and puts the user's files back. Gridlock now restores the visible workspaces at start, so the fixture shows workspace 1 after each launch. All pass; the hotkeys check still fails while Magnet runs, by design.
 - Not done: ratio drag (no UI yet), so layout edits come from splits only. The menu does not show the config path or the setup checks before the first open.
+
+M7 result (release and title-bar block, M7 done):
+
+- Title-bar block: `AXElement.titleBarButtonsFrame` is the union of the close, minimize, zoom, and full-screen button frames. The engine reads it once per window through the backend (`readTitleBarButtons`, an offset from the window origin) and reports it in `Header.titleBarButtons`, at the placement frame. It is `nil` while a write is in flight, during a drag, and while the window is parked, so the block never sits at a stale position. `HeaderOverlay` keeps one block panel per header, ordered above the active window like the header. `BlockView` dims the buttons, swallows clicks (`acceptsFirstMouse`), and sets `operationNotAllowed` from an `.activeAlways` tracking area. Only the active tab of a cell gets a block, because the other tabs are behind it.
+- Release: `scripts/release.sh <version>` (also `make release VERSION=`) builds Release with the Developer ID identity, hardened runtime, and a secure timestamp. It notarizes with a `NOTARY_PROFILE` keychain profile or an App Store Connect API key, staples, zips, and writes `.build/release/gridlock.rb` from `packaging/gridlock.rb` with the version and SHA-256. Tested locally with the Apple Development identity and no notarization. The Developer ID key needs a one-time keychain "Always Allow" for `codesign`; without it the script waits on a prompt.
+- CI: `.github/workflows/ci.yml` runs `make test` and `make build` on `macos-26` for pushes and pull requests. A `v*` tag also imports the certificate from secrets, runs the release script, and publishes a GitHub release with the zip and the cask. The integration checks stay local, because they need Accessibility and a desktop.
+- README: install, first start and setup checks, header and keys, config, recovery, limitations, and development commands.
+- End-to-end: new check "title-bar buttons are blocked" (a panel is over the TextEdit zoom button, a click leaves the frame unchanged for 1.5 s, and the panel comes back after a workspace switch).
+- Not done: no remote, so CI has not run and no release exists. The repo `gusfune/gridlock` and the tap `gusfune/homebrew-tap` in the cask and README are assumptions.
+
+M8 result (Gridlock window buttons, M8 done):
+
+- Each header starts with close, minimize, and zoom, in the macOS colours, with the symbol on hover. Close calls `Engine.close`, which presses the AX close button through the backend, so the app can still ask to save. Minimize shows the next tab, so the window stays in the cell as a background tab; it is off in a cell with one tab. Zoom sends `expand(.zoom)`, and a second click returns. The zoom control on the right of the header moved into this group.
+- End-to-end: new check "header minimize and zoom buttons". The window-close check now closes the window with the header close button. The fixture tab coordinates moved right by the 68-pt control group.
+
