@@ -13,6 +13,9 @@ let package = Package(
     .target(name: "GridlockAX", path: "Sources/AX"),
     .target(name: "GridlockCore", path: "Sources/Core"),
     .target(name: "GridlockEngine", dependencies: ["GridlockCore", "GridlockAX"], path: "Sources/Engine"),
+    .executableTarget(
+      name: "GridlockIntegration", dependencies: ["GridlockCore", "GridlockAX", "GridlockEngine"],
+      path: "Sources/Integration"),
     .testTarget(name: "GridlockAXTests", dependencies: ["GridlockAX"], path: "Tests/AXTests"),
     .testTarget(name: "GridlockCoreTests", dependencies: ["GridlockCore"], path: "Tests/CoreTests"),
     .testTarget(

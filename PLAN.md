@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 code done: `GridlockEngine` and the app wiring, 49 unit tests in total; the manual check on real apps is open. M3–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 in progress. M4–M7 not started.
 
 ## Context
 
@@ -305,7 +305,7 @@ M1 result (done): `Packages/GridlockKit/Sources/Core`, product `GridlockCore`. D
 
 Open decisions for later milestones: TOML (`TOMLKit`) versus JSON config (decide at M6), and a GitHub remote and CI (M7).
 
-M2 result (code done, manual check open): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine`, plus `AppExecutor` in `GridlockAX`. Decisions that M3 must know:
+M2 result (done): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine`, plus `AppExecutor` in `GridlockAX`. Decisions that M3 must know:
 
 - `Engine` is a `@MainActor` state machine. It talks to windows only through `WindowBackend`. `AXWindowBackend` is the real backend; the unit tests use a fake backend that queues completions.
 - `WindowTracker` holds one `AppObserver` per regular app. All AX reads and writes run on the serial `AppExecutor` of the app. It applies findings 2 (300 ms settle delay), 3 (ID reuse check with `CFEqual`), and 4 (existence check after a destroy event).
@@ -323,4 +323,6 @@ Safe manual tests: `defaults write dev.gridlock.Gridlock managedApps -array com.
 
 Manual check (2026-10-05, TextEdit only, two 3008×1692 displays): PASS for placement at start, snap-back after a scripted move, `move:right`, `focus:left`, `expand:zoom` on and off, `split:v`, a new window in the focused cell, window close, and app quit. Window close failed at first and was fixed: the window server keeps a closing window for about 260 ms (close animation), so the existence check after a destroy event saw it as alive. The tracker now checks again after 600 ms. In the first run, both TextEdit windows closed with no Gridlock action in the log; Gridlock has no close code path, and three more runs did not repeat it.
 
-M2 open items: check mouse-drag deferral, native tabs, and Space switches by hand (they need real input). New windows go to the focused cell even when they open on another display; M5 decides the per-display rule. Write the scripted integration fixture that drives these commands.
+End-to-end checks: `make integration` builds the app and runs `GridlockIntegration`. It drives TextEdit and Finder with AX, synthetic mouse events, and Control-Arrow Space switches, and checks real frames and the `dump` output. All 7 checks pass three runs in a row: placement at start, snap-back, drag waits for mouse up, move/focus/zoom commands, Space switch suspend and reconcile, window close, and native-tab replacement (Finder). It needs Accessibility for the terminal and no open TextEdit windows; it skips the Finder check when Finder has windows. A synthetic Space switch needs a separate Control key-down and the fn and numeric-pad flags on the arrow key.
+
+Left for M5: new windows go to the focused cell even when they open on another display.
