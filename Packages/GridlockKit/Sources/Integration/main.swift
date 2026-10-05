@@ -23,6 +23,7 @@ private let textEdit = "com.apple.TextEdit"
 private let finder = "com.apple.finder"
 private let layoutSource = "h(0.6, cell:main, cell:side)"
 private let settings = FrameSettings(gap: 8, headerHeight: 24)
+private let gridlockID = "dev.gridlock.Gridlock"
 private let elsewhere = CGRect(x: 200, y: 200, width: 500, height: 400)
 private let logURL = FileManager.default.homeDirectoryForCurrentUser
   .appending(path: "Library/Logs/Gridlock/gridlock.log")
@@ -83,17 +84,23 @@ private func windows(of bundleID: String) -> [AXElement] {
   }
 }
 
-/// Sends `dump` and returns the windows per cell, keyed by `workspace/cell`.
-private func dumpState() -> [String: [WindowID]] {
+/// Sends `dump` and returns the log lines it wrote.
+private func dumpLines() -> [Substring] {
   let start = (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? Int) ?? 0
   send("dump")
   pause(0.5)
   guard let data = try? Data(contentsOf: logURL), data.count > start else {
-    return [:]
+    return []
   }
-  let text = String(decoding: data[start...], as: UTF8.self)
+  return String(decoding: data[start...], as: UTF8.self).split(separator: "\n").filter {
+    $0.contains("dump: ")
+  }
+}
+
+/// Sends `dump` and returns the windows per cell, keyed by `workspace/cell`.
+private func dumpState() -> [String: [WindowID]] {
   var cells: [String: [WindowID]] = [:]
-  for line in text.split(separator: "\n") {
+  for line in dumpLines() {
     // Format: "<time> dump: 1/main windows [12, 34] active 12"
     guard let range = line.range(of: "dump: "), line.contains(" windows [") else {
       continue
@@ -104,6 +111,37 @@ private func dumpState() -> [String: [WindowID]] {
     cells[cell] = list.split(separator: ",").compactMap { WindowID($0.trimmingCharacters(in: .whitespaces)) }
   }
   return cells
+}
+
+/// Returns the active window of `cell` from the dump, such as `1/main`.
+private func activeWindow(of cell: String) -> WindowID? {
+  dumpLines().first { $0.contains("dump: \(cell) windows") }
+    .flatMap { $0.components(separatedBy: " active ").last }
+    .flatMap { WindowID($0) }
+}
+
+/// Onscreen windows front to back, with owner pid and bounds in AX coordinates.
+private func windowStack() -> [(id: WindowID, pid: Int32, bounds: CGRect)] {
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+  return list.compactMap { info in
+    guard let id = info[kCGWindowNumber as String] as? WindowID,
+      let pid = info[kCGWindowOwnerPID as String] as? Int32,
+      let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({
+        CGRect(dictionaryRepresentation: $0 as CFDictionary)
+      })
+    else {
+      return nil
+    }
+    return (id, pid, bounds)
+  }
+}
+
+private func click(at point: CGPoint) {
+  mouse(.mouseMoved, at: point)
+  pause(0.2)
+  mouse(.leftMouseDown, at: point)
+  pause(0.05)
+  mouse(.leftMouseUp, at: point)
 }
 
 private func mouse(_ type: CGEventType, at point: CGPoint) {
@@ -134,6 +172,7 @@ private struct Fixture {
   let main: CGRect
   let side: CGRect
   let zoom: CGRect
+  let mainHeader: CGRect
 
   /// Two TextEdit windows open before Gridlock starts. Both go to the focused cell as tabs.
   func placementAtStart() -> Outcome {
@@ -148,6 +187,37 @@ private struct Fixture {
     process.waitUntilExit()
     let isPlaced = waitFor(timeout: 6) { windows(of: textEdit).allSatisfy { isClose($0.frame, main) } }
     return isPlaced ? .pass : .fail("frames \(windows(of: textEdit).map { describe($0.frame) })")
+  }
+
+  /// The main cell header is a Gridlock panel above the active tab, lists both tabs, and a click
+  /// on the first tab makes it active.
+  func header() -> Outcome {
+    guard let gridlock = NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID).first,
+      let active = activeWindow(of: "1/main")
+    else {
+      return .fail("Gridlock is not running or main is empty")
+    }
+    let stack = windowStack()
+    guard
+      let panel = stack.firstIndex(where: {
+        $0.pid == gridlock.processIdentifier && isClose($0.bounds, mainHeader)
+      })
+    else {
+      return .fail("no header panel at \(describe(mainHeader))")
+    }
+    guard let window = stack.firstIndex(where: { $0.id == active }), panel < window else {
+      return .fail("header panel is not above the active window \(active)")
+    }
+    let line = dumpLines().first { $0.contains("dump: header 1/main") } ?? ""
+    guard line.contains("Untitled"), line.contains("active 1") else {
+      return .fail("header dump: \(line)")
+    }
+    click(at: CGPoint(x: mainHeader.minX + 40, y: mainHeader.midY))
+    guard waitFor({ activeWindow(of: "1/main") != active }) else {
+      return .fail("tab click did not change the active window")
+    }
+    let isFrontmost = waitFor { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == textEdit }
+    return isFrontmost ? .pass : .fail("TextEdit is not frontmost after the tab click")
   }
 
   /// An app-initiated move snaps back.
@@ -315,13 +385,15 @@ private func run() throws -> Bool {
   }
   let frames = LayoutFrames(layout: try parseLayout(layoutSource), display: display.frame, settings: settings)
   guard let main = frames.cells["main"]?.window, let side = frames.cells["side"]?.window,
-    let zoom = frames.expanded("main", mode: .zoom)?.window
+    let zoom = frames.expanded("main", mode: .zoom)?.window, let mainHeader = frames.cells["main"]?.header
   else {
     throw FixtureError(description: "layout has no main and side cells")
   }
-  let fixture = Fixture(appURL: URL(filePath: path), main: main, side: side, zoom: zoom)
+  let fixture = Fixture(
+    appURL: URL(filePath: path), main: main, side: side, zoom: zoom, mainHeader: mainHeader)
   let checks: [(String, () -> Outcome)] = [
     ("placement at start", fixture.placementAtStart),
+    ("header panel, tabs, and tab click", fixture.header),
     ("snap-back after an app move", fixture.snapBack),
     ("drag waits for mouse up", fixture.dragWaitsForMouseUp),
     ("move, focus, zoom commands", fixture.commands),

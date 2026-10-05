@@ -24,6 +24,7 @@ final class AppController: NSObject {
   private let sentinels = SpaceSentinels()
   private var engine: Engine?
   private var tracker: WindowTracker?
+  private var overlay: HeaderOverlay?
 
   /// Builds the menu and starts the engine once the Accessibility grant exists.
   func start() {
@@ -70,8 +71,14 @@ final class AppController: NSObject {
     let tracker = WindowTracker(engine: engine, backend: backend, log: gridlockLog) { bundleID in
       managedApps?.contains(bundleID) ?? true
     }
+    let overlay = HeaderOverlay { [weak engine] event in engine?.send(event) }
+    engine.onChange = { [weak engine, weak overlay] in
+      engine.map { overlay?.update($0.headers) }
+    }
     self.engine = engine
     self.tracker = tracker
+    self.overlay = overlay
+    engine.start()
     spaceChanged()
     tracker.start()
     gridlockLog("gridlock: engine started on \(state.displays.count) display(s)")
@@ -119,7 +126,7 @@ final class AppController: NSObject {
       return
     }
     if text == "dump" {
-      dump(engine.state)
+      dump(engine)
       return
     }
     guard let event = parseCommand(text) else {
@@ -150,7 +157,7 @@ final class AppController: NSObject {
   }
 
   @objc private func dumpFromMenu() {
-    engine.map { dump($0.state) }
+    engine.map(dump)
   }
 
   @objc private func openLog() {
@@ -162,7 +169,8 @@ final class AppController: NSObject {
     NSApp.terminate(nil)
   }
 
-  private func dump(_ state: State) {
+  private func dump(_ engine: Engine) {
+    let state = engine.state
     gridlockLog("dump: focus \(state.focus.map { "\($0.workspace)/\($0.cell)" } ?? "none")")
     for workspace in state.workspaces {
       for id in workspace.layout.cellIDs {
@@ -172,10 +180,16 @@ final class AppController: NSObject {
         )
       }
     }
+    for header in engine.headers {
+      let frame = header.frame
+      gridlockLog(
+        "dump: header \(header.cell.workspace)/\(header.cell.cell) at \(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height)) tabs \(header.tabs.map(\.title)) active \(header.activeIndex)"
+      )
+    }
   }
 }
 
-/// Parses `focus:left`, `move:right`, `swap:up`, `split:h`, `expand:zoom`, and similar.
+/// Parses `focus:left`, `move:right`, `swap:up`, `split:h`, `expand:zoom`, `tab:next`, and similar.
 func parseCommand(_ text: String) -> Event? {
   let parts = text.split(separator: ":", maxSplits: 1).map(String.init)
   guard parts.count == 2 else {
@@ -199,6 +213,10 @@ func parseCommand(_ text: String) -> Event? {
     return .expand(.vertical)
   case ("expand", "zoom"):
     return .expand(.zoom)
+  case ("tab", "next"):
+    return .cycleTab(1)
+  case ("tab", "prev"):
+    return .cycleTab(-1)
   default:
     return nil
   }

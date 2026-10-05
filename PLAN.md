@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 in progress. M4–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 in progress: header overlay done (55 unit tests, 8 end-to-end checks); hotkeys next. M4–M7 not started.
 
 ## Context
 
@@ -326,3 +326,14 @@ Manual check (2026-10-05, TextEdit only, two 3008×1692 displays): PASS for plac
 End-to-end checks: `make integration` builds the app and runs `GridlockIntegration`. It drives TextEdit and Finder with AX, synthetic mouse events, and Control-Arrow Space switches, and checks real frames and the `dump` output. All 7 checks pass three runs in a row: placement at start, snap-back, drag waits for mouse up, move/focus/zoom commands, Space switch suspend and reconcile, window close, and native-tab replacement (Finder). It needs Accessibility for the terminal and no open TextEdit windows; it skips the Finder check when Finder has windows. A synthetic Space switch needs a separate Control key-down and the fn and numeric-pad flags on the arrow key.
 
 Left for M5: new windows go to the focused cell even when they open on another display.
+
+M3 slice 1 result (header overlay):
+
+- Core: `Event.focus(CellRef)` focuses a cell and keeps an expansion. `Event.selectTab(CellRef, index:)` activates a tab and focuses its cell. `Event.cycleTab(offset)` moves the active tab of the focused cell, with wrap-around.
+- Engine: applies `showHeader` and `hideHeader` into header frames and exposes `headers` (cell, name, frame, tabs with bundle ID and title, active index, focus, overflow). Headers on a suspended display are hidden. `onChange` fires after every change the overlay shows. After a command, the active window of the focused cell takes keyboard focus through `WindowBackend.focus` (AXMain, AXRaise, then the app AXFrontmost attribute).
+- AX: each window is watched for title changes next to the destroy watch; the tracker sends `Engine.titleChanged`.
+- App: `HeaderOverlay` holds one borderless nonactivating `NSPanel` per visible header at `.normal` level, ordered just above the active window of its cell (M0 header probe). The SwiftUI header shows the tabs (app icon and title), split h/v, expand h/v, and zoom buttons, and an overflow badge. A button sends `focus` for its cell first, because Core commands act on the focused cell. Swap stays a hotkey only.
+- Commands: `tab:next` and `tab:prev`. `dump` also logs one `dump: header` line per visible header.
+- End-to-end: the new check finds the Gridlock panel at the main header frame and above the active TextEdit window, reads both tab titles from the dump, clicks the first tab, and checks the active window changes and TextEdit stays frontmost. All 8 checks pass two runs in a row.
+
+Next in M3: global hotkeys from the keybinding table (Carbon `RegisterEventHotKey`, no dependency), and a manual look at the header styling on a real desktop.
