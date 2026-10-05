@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys (62 unit tests, 9 end-to-end checks). M4–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers (72 unit tests, 10 end-to-end checks). M5–M7 not started.
 
 ## Context
 
@@ -352,3 +352,14 @@ M3 slice 2 result (hotkeys, M3 done):
 - Header order fix: an AX raise or an app activation finishes after the engine reports a change and puts the window above its panel (seen in 2 of about 8 runs; the panel stayed below). The overlay now orders all panels again 150 ms after each change and after every app activation. That pass waits while a mouse button is down, because a reorder during a window drag cancelled the drag in the end-to-end check.
 - Fixture hardening: the hotkeys check fails when a snap-back happens during it, because that means another app also acted on a chord. Finder joins `managedApps` only when it has no windows, so the fixture never tiles the user's Finder windows (one run tiled an open "Recents" window before this fix).
 - With Magnet running, every check passes three runs in a row except the hotkeys check, which fails by design with 2–4 snap-backs from Magnet. The native-tab check skips while Finder has windows.
+
+M4 result (mouse, M4 done):
+
+- Core has two new events. `assign(window, to: cell)` moves one window into a cell, makes it the active tab, and focuses the cell. `moveTab` now uses it. `swapCells(a, to: b)` swaps all tabs of two cells, and `swap` uses it. Both collapse an expanded cell and act only on active workspaces. `visibleCells(of:)` gives the cells a user can see, with the expanded geometry, for hit tests.
+- The engine has one drag model, `DragItem` (`window` or `cell`), with `dragMoved`, `dragEnded`, `cell(at:)`, `dropTarget`, and `dropFrame`. The drop goes to the visible cell under the cursor. A drop on the source cell, outside every cell, or on a suspended display does nothing.
+- Window drags: a move event while the left button is down records the window and updates the preview from the cursor. A change of size marks the drag as a resize, and a resize always snaps back. At mouse up, a moved window drops on the cell under the cursor; otherwise it snaps back. The mouse-up position comes from the event, because the cursor can move before the handler runs.
+- Header drags: a tab drag (after 6 pt) moves its window, and a drag on the header background swaps the cells. The tab gesture is simultaneous with the tab button, because a high-priority drag gesture blocked tab clicks.
+- Preview: one click-through panel at `.floating` level outlines the target cell in the accent colour.
+- End-to-end check "mouse drops": a title-bar drag from main to side (the preview panel must be on screen before mouse up), a tab drag back, then two header drags that swap and swap back. It passed 6 runs in a row.
+- Open: the header tab-click check failed once in 6 runs ("tab click did not change the active window") and passed on rerun. The cause is not known. Watch it in M5. Tab reorder inside one header is not in M4.
+

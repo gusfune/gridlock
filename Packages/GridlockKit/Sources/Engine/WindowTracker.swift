@@ -45,8 +45,11 @@ public final class WindowTracker: NSObject {
       self, selector: #selector(appTerminated(_:)), name: NSWorkspace.didTerminateApplicationNotification,
       object: nil)
     // The global monitor handler runs on the main thread.
-    mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
-      MainActor.assumeIsolated { self?.engine.mouseReleased() }
+    // A global event has no window, so its location is in screen coordinates. It is the position
+    // of the mouse up, which the cursor can leave before the handler runs.
+    mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+      let location = event.locationInWindow
+      MainActor.assumeIsolated { self?.engine.mouseReleased(at: cursorLocation(location)) }
     }
     for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
       observe(app)
@@ -170,7 +173,8 @@ public final class WindowTracker: NSObject {
           guard let (id, report) = result else {
             return
           }
-          self?.engine.windowMoved(id, report: report, isDragging: NSEvent.pressedMouseButtons & 1 != 0)
+          let isDragging = NSEvent.pressedMouseButtons & 1 != 0
+          self?.engine.windowMoved(id, report: report, cursor: isDragging ? cursorLocation() : nil)
         })
     }
   }
@@ -231,4 +235,10 @@ private struct WindowRead: Sendable {
     hasZoomButton = element.hasZoomButton
     self.report = report
   }
+}
+
+/// Converts a screen location in AppKit coordinates, by default the cursor, to AX coordinates.
+@MainActor
+public func cursorLocation(_ location: CGPoint = NSEvent.mouseLocation) -> CGPoint {
+  CGPoint(x: location.x, y: (NSScreen.screens.first?.frame.height ?? 0) - location.y)
 }

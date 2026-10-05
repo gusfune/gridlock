@@ -175,7 +175,64 @@ struct ReducerTests {
     #expect(state.contents(of: code)?.windows == [3])
     #expect(state.focus == chat)
     #expect(
-      effects == [.setFrame(1, chatWindow), .setFrame(2, chatWindow), .setFrame(3, codeWindow), .raise(2)])
+      effects == [
+        .setFrame(1, chatWindow), .setFrame(2, chatWindow), .setFrame(3, codeWindow), .raise(3), .raise(2),
+      ])
+  }
+
+  @Test("assign moves a window, makes it active in the target, and focuses the target")
+  func assign() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2))]).0
+    let (state, effects) = reduce(start, .assign(1, to: chat))
+    #expect(state.contents(of: code)?.windows == [2])
+    #expect(state.contents(of: chat)?.active == 1)
+    #expect(state.focus == chat)
+    #expect(effects == [.setFrame(1, chatWindow), .raise(1)])
+  }
+
+  @Test("assign to the window's own cell, a missing cell, or a hidden workspace does nothing")
+  func assignNoop() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1))]).0
+    let inbox = CellRef(workspace: "mail", cell: "inbox")
+    for target in [code, CellRef(workspace: "dev", cell: "nope"), inbox] {
+      let (state, effects) = reduce(start, .assign(1, to: target))
+      #expect(state.contents(of: code)?.windows == [1])
+      #expect(effects.isEmpty)
+    }
+    #expect(reduce(start, .assign(9, to: chat)).1.isEmpty)
+  }
+
+  @Test("assign collapses an expanded cell first")
+  func assignCollapses() throws {
+    let start = run(
+      try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2)), .expand(.zoom)]
+    ).0
+    let (state, _) = reduce(start, .assign(2, to: chat))
+    #expect(state.workspaces[0].expansion == nil)
+    #expect(state.contents(of: chat)?.windows == [2])
+  }
+
+  @Test("swapCells exchanges two cells by reference, and the same cell does nothing")
+  func swapCells() throws {
+    let start = run(
+      try makeState(),
+      [.windowAppeared(window(1)), .windowAppeared(window(3, app: "com.tinyspeck.slackmacgap"))]
+    ).0
+    let (state, effects) = reduce(start, .swapCells(chat, to: code))
+    #expect(state.contents(of: code)?.windows == [3])
+    #expect(state.contents(of: chat)?.windows == [1])
+    #expect(state.focus == code)
+    #expect(effects == [.setFrame(1, chatWindow), .setFrame(3, codeWindow), .raise(1), .raise(3)])
+    #expect(reduce(start, .swapCells(code, to: code)).1.isEmpty)
+  }
+
+  @Test("visibleCells gives the expanded geometry and leaves out covered cells")
+  func visible() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1))]).0
+    #expect(visibleCells(of: start)[chat]?.window == chatWindow)
+    let zoomed = reduce(start, .expand(.zoom)).0
+    #expect(visibleCells(of: zoomed).keys.sorted() == [code])
+    #expect(visibleCells(of: zoomed)[code]?.window == CGRect(x: 8, y: 32, width: 984, height: 560))
   }
 
   @Test("split adds a cell, moves the active tab into it, and focuses it")

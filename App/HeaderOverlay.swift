@@ -11,21 +11,40 @@ import SwiftUI
 /// Raises and app activation finish after the engine reports a change, and they put the window
 /// above its panel. So the overlay orders the panels again after `settleDelay`. That pass waits
 /// while a mouse button is down, because a reorder during a window drag cancels the drag.
+///
+/// Drags (M4): drag a tab onto another cell to move its window there, or drag the header background
+/// onto another cell to swap the cells. A highlight panel previews the drop target, for header
+/// drags and for windows dragged by their title bar.
 @MainActor
 final class HeaderOverlay {
   private static let settleDelay = Duration.milliseconds(150)
   private var panels: [CellRef: (panel: NSPanel, host: HeaderHostingView)] = [:]
   private var activeWindows: [CellRef: WindowID] = [:]
   private var reorderTask: Task<Void, Never>?
-  private let send: (Event) -> Void
+  private lazy var dropPanel = makeDropPanel()
+  private weak var engine: Engine?
 
-  /// - Parameter send: Receives the events of header clicks.
-  init(send: @escaping (Event) -> Void) {
-    self.send = send
+  /// - Parameter engine: Receives header clicks and drags.
+  init(engine: Engine) {
+    self.engine = engine
+  }
+
+  /// Shows the engine headers and the drop preview.
+  func update() {
+    guard let engine else {
+      return
+    }
+    update(engine.headers)
+    if let frame = engine.dropFrame {
+      dropPanel.setFrame(appKitFrame(frame), display: true)
+      dropPanel.orderFront(nil)
+    } else {
+      dropPanel.orderOut(nil)
+    }
   }
 
   /// Shows `headers`, hides panels for cells that are not in the list, and fixes the order.
-  func update(_ headers: [Header]) {
+  private func update(_ headers: [Header]) {
     let visible = Set(headers.map(\.cell))
     for (ref, entry) in panels where !visible.contains(ref) {
       entry.panel.orderOut(nil)
@@ -70,7 +89,7 @@ final class HeaderOverlay {
   private func show(_ header: Header) {
     let entry = panels[header.cell] ?? makePanel()
     panels[header.cell] = entry
-    entry.host.rootView = HeaderView(header: header, send: send)
+    entry.host.rootView = HeaderView(header: header, send: send, drag: drag)
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
     order(entry.panel, above: header.activeWindow)
   }
@@ -87,9 +106,44 @@ final class HeaderOverlay {
     panel.isOpaque = false
     panel.hasShadow = false
     panel.collectionBehavior = [.managed, .fullScreenNone]
-    let host = HeaderHostingView(rootView: HeaderView(header: nil, send: send))
+    let host = HeaderHostingView(rootView: HeaderView(header: nil, send: send, drag: drag))
     panel.contentView = host
     return (panel, host)
+  }
+
+  /// A click-through panel above normal windows that outlines the drop target.
+  private func makeDropPanel() -> NSPanel {
+    let panel = NSPanel(
+      contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.level = .floating
+    panel.ignoresMouseEvents = true
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.backgroundColor = .clear
+    panel.isOpaque = false
+    panel.hasShadow = false
+    panel.collectionBehavior = [.transient, .fullScreenNone]
+    panel.contentView = NSHostingView(
+      rootView: RoundedRectangle(cornerRadius: 8)
+        .fill(Color.accentColor.opacity(0.18))
+        .stroke(Color.accentColor, lineWidth: 3)
+        .accessibilityHidden(true))
+    return panel
+  }
+
+  private func send(_ event: Event) {
+    engine?.send(event)
+  }
+
+  /// Forwards a header drag with the cursor position. SwiftUI reports the drag location in the
+  /// panel, so the screen position comes from `NSEvent`.
+  private func drag(_ item: DragItem, isEnded: Bool) {
+    let point = cursorLocation()
+    if isEnded {
+      engine?.dragEnded(item, at: point)
+    } else {
+      engine?.dragMoved(item, to: point)
+    }
   }
 }
 
@@ -110,6 +164,8 @@ final class HeaderHostingView: NSHostingView<HeaderView> {
 struct HeaderView: View {
   let header: Header?
   let send: (Event) -> Void
+  /// Receives each drag step, then the end with `isEnded` set.
+  let drag: (DragItem, _ isEnded: Bool) -> Void
 
   var body: some View {
     if let header {
@@ -118,6 +174,7 @@ struct HeaderView: View {
           TabButton(tab: tab, isActive: index == header.activeIndex) {
             send(.selectTab(header.cell, index: index))
           }
+          .simultaneousGesture(dragGesture(.window(tab.id)))
         }
         if header.tabs.isEmpty {
           Text(header.name).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6)
@@ -140,8 +197,19 @@ struct HeaderView: View {
       .background(
         RoundedRectangle(cornerRadius: 6)
           .fill(.regularMaterial)
-          .stroke(header.isFocused ? Color.accentColor : .clear, lineWidth: 1.5))
+          .stroke(header.isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+      )
+      .contentShape(Rectangle())
+      .gesture(dragGesture(.cell(header.cell)))
+      .accessibilityHint("Drag a tab or the header onto another cell")
     }
+  }
+
+  /// A drag that starts after 6 pt, so a click on a tab or a control stays a click.
+  private func dragGesture(_ item: DragItem) -> some Gesture {
+    DragGesture(minimumDistance: 6)
+      .onChanged { _ in drag(item, false) }
+      .onEnded { _ in drag(item, true) }
   }
 
   /// A cell control. It focuses the cell first, because Core commands act on the focused cell.

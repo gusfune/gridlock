@@ -195,6 +195,24 @@ private func click(at point: CGPoint) {
   mouse(.leftMouseUp, at: point)
 }
 
+/// Drags with the left button from `start` to `end` in 12 steps, then holds for 1 s.
+/// `beforeRelease` runs while the button is still down.
+private func drag(from start: CGPoint, to end: CGPoint, beforeRelease: () -> Void = {}) {
+  mouse(.mouseMoved, at: start)
+  pause(0.2)
+  mouse(.leftMouseDown, at: start)
+  for step in 1...12 {
+    let fraction = CGFloat(step) / 12
+    mouse(
+      .leftMouseDragged,
+      at: CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction))
+    pause(0.03)
+  }
+  pause(1)
+  beforeRelease()
+  mouse(.leftMouseUp, at: end)
+}
+
 private func mouse(_ type: CGEventType, at point: CGPoint) {
   CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
     .post(tap: .cghidEventTap)
@@ -279,23 +297,68 @@ private struct Fixture {
     }
     let start = CGPoint(x: frame.midX, y: frame.minY + 12)
     let offset = CGPoint(x: 240, y: 160)
-    mouse(.mouseMoved, at: start)
-    pause(0.2)
-    mouse(.leftMouseDown, at: start)
-    for step in 1...12 {
-      let fraction = CGFloat(step) / 12
-      mouse(
-        .leftMouseDragged, at: CGPoint(x: start.x + offset.x * fraction, y: start.y + offset.y * fraction))
-      pause(0.03)
-    }
-    pause(1)
-    let held = window.frame
-    mouse(.leftMouseUp, at: CGPoint(x: start.x + offset.x, y: start.y + offset.y))
+    var held: CGRect?
+    drag(from: start, to: CGPoint(x: start.x + offset.x, y: start.y + offset.y)) { held = window.frame }
     // The window lags a synthetic drag by about 20 pt, so half the offset proves it followed.
     guard let held, held.minX - frame.minX > offset.x / 2 else {
       return .fail("window did not follow the drag: \(describe(held))")
     }
     return waitFor { isClose(window.frame, main) } ? .pass : .fail("after mouse up \(describe(window.frame))")
+  }
+
+  /// M4 drops, from one window per cell: a title-bar drag of the main window onto side shows the
+  /// preview and moves the window; its tab dragged back onto main returns it; a header dragged onto
+  /// the other header swaps the cells, and a second header drag swaps them back.
+  func mouseDrops() -> Outcome {
+    let all = windows(of: textEdit)
+    guard let gridlock = NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID).first,
+      let inMain = dumpState()["1/main"]?.first, let inSide = dumpState()["1/side"]?.first,
+      let mainWindow = all.first(where: { $0.windowID == inMain }),
+      let sideWindow = all.first(where: { $0.windowID == inSide })
+    else {
+      return .fail("expected one TextEdit window per cell: \(dumpState())")
+    }
+    let sideCell = CGRect(
+      x: side.minX, y: mainHeader.minY, width: side.width, height: side.maxY - mainHeader.minY)
+    let sideHeader = CGRect(x: side.minX, y: mainHeader.minY, width: side.width, height: mainHeader.height)
+
+    var hasPreview = false
+    drag(from: CGPoint(x: main.midX, y: main.minY + 12), to: CGPoint(x: side.midX, y: side.midY)) {
+      hasPreview = windowStack().contains {
+        $0.pid == gridlock.processIdentifier && isClose($0.bounds, sideCell)
+      }
+    }
+    guard hasPreview else {
+      return .fail("no drop preview at \(describe(sideCell))")
+    }
+    guard waitFor({ isClose(mainWindow.frame, side) && dumpState()["1/side"] == [inSide, inMain] }) else {
+      return .fail("window drop gave \(describe(mainWindow.frame)) \(dumpState())")
+    }
+
+    // The second tab of the side header holds the dropped window. Tabs are at most 220 pt wide.
+    let tabs = dumpLines().first { $0.contains("dump: header 1/side") } ?? ""
+    guard tabs.contains("active 1") else {
+      return .fail("side header after the drop: \(tabs)")
+    }
+    let secondTab = CGPoint(x: sideHeader.minX + 4 + 220 * 1.5, y: sideHeader.midY)
+    drag(from: secondTab, to: CGPoint(x: mainHeader.midX, y: mainHeader.midY))
+    guard waitFor({ isClose(mainWindow.frame, main) && dumpState()["1/main"] == [inMain] }) else {
+      return .fail("tab drop gave \(describe(mainWindow.frame)) \(dumpState())")
+    }
+
+    // The header background between the tab and the controls starts a cell drag.
+    let mainBackground = CGPoint(x: mainHeader.maxX - 160, y: mainHeader.midY)
+    let sideBackground = CGPoint(x: sideHeader.maxX - 160, y: sideHeader.midY)
+    drag(from: mainBackground, to: sideBackground)
+    guard waitFor({ isClose(mainWindow.frame, side) && isClose(sideWindow.frame, main) }) else {
+      return .fail("header swap gave \(all.map { describe($0.frame) })")
+    }
+    drag(from: sideBackground, to: mainBackground)
+    guard waitFor({ isClose(mainWindow.frame, main) && isClose(sideWindow.frame, side) }) else {
+      return .fail("second header swap gave \(all.map { describe($0.frame) })")
+    }
+    send("focus:left")
+    return .pass
   }
 
   /// `move:right`, then `focus:left` and zoom on and off.
@@ -503,6 +566,7 @@ private func run() throws -> Bool {
     ("drag waits for mouse up", fixture.dragWaitsForMouseUp),
     ("move, focus, zoom commands", fixture.commands),
     ("hotkeys", fixture.hotkeys),
+    ("mouse drops: window, tab, header", fixture.mouseDrops),
     ("Space switch suspends and reconciles", fixture.spaceSwitch),
     ("window close leaves the state", fixture.windowClose),
     ("native tab takes the slot", fixture.nativeTab),

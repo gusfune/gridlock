@@ -75,6 +75,9 @@ private let codeWindow = CGRect(x: 8, y: 32, width: 488, height: 560)
 private let chatWindow = CGRect(x: 504, y: 32, width: 488, height: 560)
 private let elsewhere = CGRect(x: 100, y: 100, width: 400, height: 300)
 private let code = CellRef(workspace: "dev", cell: "code")
+private let chat = CellRef(workspace: "dev", cell: "chat")
+private let inCode = CGPoint(x: 100, y: 100)
+private let inChat = CGPoint(x: 700, y: 100)
 
 @MainActor
 private func makeEngine() throws -> (Engine, FakeBackend) {
@@ -132,9 +135,9 @@ struct EngineTests {
   func echo() throws {
     let (engine, backend) = try makeEngine()
     engine.windowAppeared(snapshot(1))
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
     backend.flush()
-    engine.windowMoved(1, report: moved(codeWindow.offsetBy(dx: 0.5, dy: 0)), isDragging: false)
+    engine.windowMoved(1, report: moved(codeWindow.offsetBy(dx: 0.5, dy: 0)), cursor: nil)
     #expect(backend.writes.count == 1)
   }
 
@@ -144,29 +147,95 @@ struct EngineTests {
     engine.windowAppeared(snapshot(1))
     backend.flush()
     for _ in 0..<Engine.maxSnapBacks {
-      engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
+      engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
       backend.flush()
     }
     #expect(backend.writes.count == 1 + Engine.maxSnapBacks)
     #expect(backend.writes.last == WindowWrite(id: 1, frame: codeWindow))
 
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
     #expect(backend.writes.count == 1 + Engine.maxSnapBacks)
   }
 
-  @Test("waits for mouse up before it snaps back a dragged window")
+  @Test("waits for mouse up before it snaps back a window resized with the mouse")
   func drag() throws {
     let (engine, backend) = try makeEngine()
     engine.windowAppeared(snapshot(1))
     backend.flush()
     backend.frames[1] = elsewhere
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: true)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: inChat)
     #expect(backend.writes.count == 1)
-    engine.mouseReleased()
+    #expect(engine.dropTarget == nil)
+    engine.mouseReleased(at: inChat)
     backend.flush()
     #expect(backend.writes.count == 2)
     #expect(backend.frames[1] == codeWindow)
+    #expect(engine.state.cell(of: 1) == code)
+  }
+
+  @Test("a window dragged over another cell shows the drop target and moves there on mouse up")
+  func dragToAssign() throws {
+    let (engine, backend) = try makeEngine()
+    var changes = 0
+    engine.onChange = { changes += 1 }
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    let dragged = codeWindow.offsetBy(dx: 300, dy: 20)
+    backend.frames[1] = dragged
+    engine.windowMoved(1, report: moved(codeWindow.offsetBy(dx: 10, dy: 0)), cursor: inCode)
+    #expect(engine.dropTarget == nil)
+    engine.windowMoved(1, report: moved(dragged), cursor: inChat)
+    #expect(engine.dropTarget == chat)
+    #expect(engine.dropFrame == CGRect(x: 504, y: 8, width: 488, height: 584))
+    let before = changes
+    engine.mouseReleased(at: inChat)
+    backend.flush()
+    #expect(engine.dropTarget == nil && changes > before)
+    #expect(engine.state.cell(of: 1) == chat)
+    #expect(backend.frames[1] == chatWindow)
+    #expect(backend.focused == [1])
+  }
+
+  @Test("a window dropped back on its own cell snaps back")
+  func dragToSameCell() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    backend.frames[1] = codeWindow.offsetBy(dx: 40, dy: 40)
+    engine.windowMoved(1, report: moved(codeWindow.offsetBy(dx: 40, dy: 40)), cursor: inCode)
+    engine.mouseReleased(at: inCode)
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == code)
+    #expect(backend.frames[1] == codeWindow)
+  }
+
+  @Test("a header tab drop assigns its window; a header drop swaps the cells; own-cell drops do nothing")
+  func headerDrops() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2))
+    engine.windowAppeared(snapshot(3, app: "com.tinyspeck.slackmacgap"))
+    backend.flush()
+    engine.dragMoved(.window(1), to: inChat)
+    #expect(engine.dropTarget == chat)
+    engine.dragMoved(.window(1), to: inCode)
+    #expect(engine.dropTarget == nil)
+    #expect(!engine.dragEnded(.window(1), at: inCode))
+    #expect(engine.dragEnded(.window(1), at: inChat))
+    #expect(engine.state.contents(of: chat)?.windows == [3, 1])
+    #expect(!engine.dragEnded(.cell(code), at: CGPoint(x: 2000, y: 100)))
+    #expect(engine.dragEnded(.cell(code), at: inChat))
+    #expect(engine.state.contents(of: code)?.windows == [3, 1])
+    #expect(engine.state.contents(of: chat)?.windows == [2])
+    #expect(engine.dropTarget == nil)
+  }
+
+  @Test("cells on a suspended display are not drop targets")
+  func dropSuspended() throws {
+    let (engine, _) = try makeEngine()
+    engine.setSuspended("main", true)
+    #expect(engine.cell(at: inChat) == nil)
   }
 
   @Test("overflow: retries once, anchors at the cell top-left, and does not loop")
@@ -183,10 +252,10 @@ struct EngineTests {
         WindowWrite(id: 1, frame: anchored),
       ])
 
-    engine.windowMoved(1, report: moved(anchored), isDragging: false)
+    engine.windowMoved(1, report: moved(anchored), cursor: nil)
     #expect(backend.writes.count == 3)
 
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
     backend.flush()
     #expect(backend.writes.last == WindowWrite(id: 1, frame: anchored))
     #expect(backend.writes.count == 4)
@@ -238,7 +307,7 @@ struct EngineTests {
     engine.setSuspended("main", true)
     engine.windowAppeared(snapshot(2))
     backend.frames[1] = elsewhere
-    engine.windowMoved(1, report: moved(elsewhere), isDragging: false)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
     #expect(backend.writes.count == 1)
     #expect(engine.state.cell(of: 2) == nil)
 

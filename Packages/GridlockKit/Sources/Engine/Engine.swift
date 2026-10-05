@@ -16,6 +16,8 @@ import GridlockCore
 ///   cell size, so there is no resize loop.
 /// - Unmanaged windows: offscreen, full-screen, and windows on a suspended display are not placed.
 /// - Focus: after a command, the active window of the focused cell takes keyboard focus.
+/// - Drops (M4): a window dragged with the mouse, a header tab, or a whole header drops on the cell
+///   under the cursor. `dropTarget` tells the overlay where to show the preview.
 @MainActor
 public final class Engine {
   /// The unexpected moves the engine writes back for one placement before it gives up.
@@ -40,8 +42,11 @@ public final class Engine {
   private var inFlight: [WindowID: Int] = [:]
   /// The size an app accepted for a cell size it refused.
   private var overflows: [WindowID: (cell: CGSize, accepted: CGSize)] = [:]
-  /// Windows moved during a mouse drag. They snap back on mouse up (drag-to-assign is M4).
-  private var dragged: Set<WindowID> = []
+  /// Windows changed during a mouse drag, with `true` while only the position changed. A moved
+  /// window drops on the cell under the cursor at mouse up. A resized window snaps back.
+  private var dragged: [WindowID: Bool] = [:]
+  /// The cell that a drop at the current cursor position goes to.
+  public private(set) var dropTarget: CellRef?
   /// Displays that show another native desktop (PLAN.md "Native Spaces").
   private var suspended: Set<DisplayID> = []
 
@@ -89,6 +94,66 @@ public final class Engine {
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
         isOverflowing: contents.active.map { overflows[$0] != nil } ?? false)
     }
+  }
+
+  /// The cell frame of `dropTarget`, for the drop preview.
+  public var dropFrame: CGRect? {
+    dropTarget.flatMap { visibleCells(of: state)[$0]?.cell }
+  }
+
+  // MARK: Drag and drop
+
+  /// Updates the drop preview for a drag at `point` in AX coordinates.
+  public func dragMoved(_ item: DragItem, to point: CGPoint) {
+    setDropTarget(target(for: item, at: point))
+  }
+
+  /// Ends a drag at `point`. A drop on another visible cell assigns the window or swaps the cells.
+  ///
+  /// - Returns: `true` when the drop changed the state.
+  @discardableResult
+  public func dragEnded(_ item: DragItem, at point: CGPoint) -> Bool {
+    setDropTarget(nil)
+    guard let target = target(for: item, at: point) else {
+      return false
+    }
+    switch item {
+    case .window(let id):
+      log("engine: drop window \(id) on \(target.workspace)/\(target.cell)")
+      send(.assign(id, to: target))
+    case .cell(let source):
+      log("engine: swap \(source.workspace)/\(source.cell) with \(target.workspace)/\(target.cell)")
+      send(.swapCells(source, to: target))
+    }
+    return true
+  }
+
+  /// The visible cell under `point` on a display that is not suspended.
+  public func cell(at point: CGPoint) -> CellRef? {
+    visibleCells(of: state).first { ref, geometry in
+      geometry.cell.contains(point) && !isSuspended(workspace: ref.workspace)
+    }?.key
+  }
+
+  /// The cell under `point`, unless it is the cell the drag started from.
+  private func target(for item: DragItem, at point: CGPoint) -> CellRef? {
+    let source: CellRef? =
+      switch item {
+      case .window(let id): state.cell(of: id)
+      case .cell(let ref): ref
+      }
+    guard let source, let target = cell(at: point), target != source else {
+      return nil
+    }
+    return target
+  }
+
+  private func setDropTarget(_ target: CellRef?) {
+    guard target != dropTarget else {
+      return
+    }
+    dropTarget = target
+    onChange?()
   }
 
   // MARK: OS events
@@ -167,26 +232,35 @@ public final class Engine {
   /// - Parameters:
   ///   - id: The window.
   ///   - report: The current frame.
-  ///   - isDragging: `true` while the left mouse button is down.
-  public func windowMoved(_ id: WindowID, report: FrameReport, isDragging: Bool) {
+  ///   - cursor: The cursor in AX coordinates while the left mouse button is down, else `nil`.
+  public func windowMoved(_ id: WindowID, report: FrameReport, cursor: CGPoint?) {
     guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id) else {
       return
     }
     guard !report.isFullScreen, !report.frame.isClose(to: placement.expected) else {
       return
     }
-    if isDragging {
-      dragged.insert(id)
+    if let cursor {
+      let isMove = (dragged[id] ?? true) && report.frame.size.isClose(to: placement.expected.size)
+      dragged[id] = isMove
+      setDropTarget(isMove ? target(for: .window(id), at: cursor) : nil)
       return
     }
     snapBack(id, to: report.frame, isFight: true)
   }
 
-  /// Snaps back the windows moved during the drag that just ended.
-  public func mouseReleased() {
+  /// Drops the windows moved during the drag that just ended. Windows that do not drop on another
+  /// cell snap back.
+  ///
+  /// - Parameter point: The cursor in AX coordinates.
+  public func mouseReleased(at point: CGPoint) {
     let windows = dragged
-    dragged = []
-    for id in windows {
+    dragged = [:]
+    setDropTarget(nil)
+    for (id, isMove) in windows {
+      if isMove, dragEnded(.window(id), at: point) {
+        continue
+      }
       backend.readFrame(of: id) { [weak self] report in
         guard let self, let report, let placement = self.placements[id],
           !report.frame.isClose(to: placement.expected)
@@ -215,7 +289,7 @@ public final class Engine {
         guard let self, let report else {
           return
         }
-        self.windowMoved(id, report: report, isDragging: false)
+        self.windowMoved(id, report: report, cursor: nil)
       }
     }
   }
@@ -322,7 +396,7 @@ public final class Engine {
     infos[id] = nil
     placements[id] = nil
     overflows[id] = nil
-    dragged.remove(id)
+    dragged[id] = nil
   }
 
   private func display(of window: WindowID) -> DisplayID? {
@@ -331,6 +405,10 @@ public final class Engine {
 
   private func isSuspended(window: WindowID) -> Bool {
     display(of: window).map(suspended.contains) ?? false
+  }
+
+  private func isSuspended(workspace: String) -> Bool {
+    state.workspaces.first { $0.name == workspace }.map { suspended.contains($0.display) } ?? false
   }
 
   /// `true` when the display under the center of `frame` is suspended.
@@ -359,6 +437,19 @@ private struct Placement {
   }
 }
 
+/// What a drag carries: a window (its title bar or its header tab) or a whole cell (its header).
+public enum DragItem: Sendable, Equatable {
+  case window(WindowID)
+  case cell(CellRef)
+}
+
+extension CGSize {
+  /// `true` when both sides are within 1 pt.
+  func isClose(to other: CGSize) -> Bool {
+    abs(width - other.width) <= 1 && abs(height - other.height) <= 1
+  }
+}
+
 extension CGRect {
   /// `true` when every edge is within 1 pt. AX reports whole points, and some apps round.
   func isClose(to other: CGRect) -> Bool {
@@ -373,7 +464,8 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .windowReplaced:
       false
-    case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .split, .expand:
+    case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
+      .expand:
       true
     }
   }

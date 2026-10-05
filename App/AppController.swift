@@ -78,10 +78,8 @@ final class AppController: NSObject {
     let tracker = WindowTracker(engine: engine, backend: backend, log: gridlockLog) { bundleID in
       managedApps?.contains(bundleID) ?? true
     }
-    let overlay = HeaderOverlay { [weak engine] event in engine?.send(event) }
-    engine.onChange = { [weak engine, weak overlay] in
-      engine.map { overlay?.update($0.headers) }
-    }
+    let overlay = HeaderOverlay(engine: engine)
+    engine.onChange = { [weak overlay] in overlay?.update() }
     self.engine = engine
     self.tracker = tracker
     self.overlay = overlay

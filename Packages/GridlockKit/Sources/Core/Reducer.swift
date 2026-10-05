@@ -27,6 +27,11 @@ public enum Event: Sendable, Hashable {
   case moveTab(Direction)
   /// Swap all tabs of the focused cell with the neighbour cell.
   case swap(Direction)
+  /// Moves a window into a cell, such as a dropped window or tab. The window becomes the active
+  /// tab and the cell gets focus. A drop on the cell that holds the window does nothing.
+  case assign(WindowID, to: CellRef)
+  /// Swaps all tabs of two cells, such as a header dropped on another header. `to` gets focus.
+  case swapCells(CellRef, to: CellRef)
   /// Split the focused cell. The active tab moves into the new cell.
   case split(Axis)
   /// Expand or zoom the focused cell. The same command again toggles back.
@@ -80,6 +85,10 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.moveTab(direction)
   case .swap(let direction):
     raises = next.swap(direction)
+  case .assign(let window, let target):
+    raises = next.assign(window, to: target)
+  case .swapCells(let source, let target):
+    raises = next.swapCells(source, target)
   case .split(let axis):
     raises = next.split(axis)
   case .expand(let mode):
@@ -174,26 +183,47 @@ extension State {
   }
 
   fileprivate mutating func moveTab(_ direction: Direction) -> [WindowID] {
-    guard let source = focus, let window = contents(of: source)?.active, let target = neighbour(direction)
+    guard let window = focus.flatMap(contents)?.active, let target = neighbour(direction) else {
+      return []
+    }
+    return assign(window, to: target)
+  }
+
+  fileprivate mutating func swap(_ direction: Direction) -> [WindowID] {
+    guard let source = focus, let target = neighbour(direction) else {
+      return []
+    }
+    return swapCells(source, target)
+  }
+
+  /// Both cells must be on active workspaces, so a drop never moves a window to a hidden workspace.
+  fileprivate mutating func assign(_ window: WindowID, to target: CellRef) -> [WindowID] {
+    guard let source = cell(of: window), source != target, existing(target) != nil,
+      isActive(source.workspace), isActive(target.workspace)
     else {
       return []
     }
     collapse(source.workspace)
+    collapse(target.workspace)
     update(source) { $0.remove(window) }
     update(target) { $0.append(window) }
     focus = target
     return [window]
   }
 
-  fileprivate mutating func swap(_ direction: Direction) -> [WindowID] {
-    guard let source = focus, let target = neighbour(direction), let index = workspaceIndex(source.workspace)
+  fileprivate mutating func swapCells(_ source: CellRef, _ target: CellRef) -> [WindowID] {
+    guard source != target, let first = contents(of: source), let second = contents(of: target),
+      isActive(source.workspace), isActive(target.workspace)
     else {
       return []
     }
     collapse(source.workspace)
-    workspaces[index].cells.swapAt(source.cell, target.cell)
+    collapse(target.workspace)
+    update(source) { $0 = second }
+    update(target) { $0 = first }
     focus = target
-    return contents(of: target)?.active.map { [$0] } ?? []
+    // The focused cell's window comes last, so it ends up frontmost.
+    return [second.active, first.active].compactMap { $0 }
   }
 
   fileprivate mutating func split(_ axis: Axis) -> [WindowID] {
@@ -281,15 +311,6 @@ extension State {
   }
 }
 
-extension Dictionary {
-  /// Swaps the values of two existing keys.
-  fileprivate mutating func swapAt(_ first: Key, _ second: Key) {
-    let value = self[first]
-    self[first] = self[second]
-    self[second] = value
-  }
-}
-
 // MARK: - Scene and diff
 
 /// What the screen shows for the active workspaces: window frames and visible headers.
@@ -298,37 +319,59 @@ struct Scene: Equatable {
   var headers: [CellRef: CGRect] = [:]
 }
 
-/// Renders the active workspace of each connected display.
-///
-/// An expanded cell gets its expanded frame. Covered cells keep their window frames, but their
-/// headers hide. Windows on hidden workspaces are not in the scene (parking comes in M5).
-func scene(of state: State) -> Scene {
-  var scene = Scene()
-  for name in state.activeWorkspaces.values {
+/// One cell of an active workspace as the screen shows it.
+private struct RenderedCell {
+  let ref: CellRef
+  let contents: CellContents
+  /// The expanded geometry for an expanded cell, else the layout geometry.
+  let geometry: CellGeometry
+  /// `true` when an expanded cell covers this cell. Its header hides.
+  let isCovered: Bool
+}
+
+/// The cells of the active workspace of each connected display. Hidden workspaces are left out
+/// (parking comes in M5).
+private func renderedCells(of state: State) -> [RenderedCell] {
+  state.activeWorkspaces.values.flatMap { name -> [RenderedCell] in
     guard let index = state.workspaceIndex(name), let frames = state.frames(of: state.workspaces[index])
     else {
-      continue
+      return []
     }
     let workspace = state.workspaces[index]
     let expanded = workspace.expansion.flatMap { expansion in
       frames.expanded(expansion.cell, mode: expansion.mode).map { (expansion.cell, $0) }
     }
     let covered = expanded.map { frames.covered(by: $0.1.cell, except: $0.0) } ?? []
-
-    for (id, contents) in workspace.cells {
-      guard let normal = frames.cells[id] else {
-        continue
-      }
-      let geometry = expanded?.0 == id ? expanded!.1 : normal
-      if !covered.contains(id) {
-        scene.headers[CellRef(workspace: name, cell: id)] = geometry.header
-      }
-      for window in contents.windows {
-        scene.windows[window] = geometry.window
+    return workspace.cells.compactMap { id, contents in
+      frames.cells[id].map { normal in
+        RenderedCell(
+          ref: CellRef(workspace: name, cell: id), contents: contents,
+          geometry: expanded?.0 == id ? expanded!.1 : normal, isCovered: covered.contains(id))
       }
     }
   }
-  return scene
+}
+
+/// Renders the active workspaces. Covered cells keep their window frames, but their headers hide.
+func scene(of state: State) -> Scene {
+  renderedCells(of: state).reduce(into: Scene()) { scene, cell in
+    if !cell.isCovered {
+      scene.headers[cell.ref] = cell.geometry.header
+    }
+    for window in cell.contents.windows {
+      scene.windows[window] = cell.geometry.window
+    }
+  }
+}
+
+/// The cells a user can see and drop onto, with the geometry the screen shows. An expanded cell
+/// has its expanded geometry. Covered cells are left out.
+public func visibleCells(of state: State) -> [CellRef: CellGeometry] {
+  renderedCells(of: state).reduce(into: [:]) { cells, cell in
+    if !cell.isCovered {
+      cells[cell.ref] = cell.geometry
+    }
+  }
 }
 
 /// Returns frame writes, then header hides, then header shows. Sorted for stable output.
