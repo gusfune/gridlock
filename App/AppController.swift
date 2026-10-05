@@ -13,7 +13,7 @@ import GridlockHotkeys
 /// Each display gets one workspace with that layout.
 /// `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits management
 /// to the listed apps, for safe manual tests. Without the key, Gridlock manages all regular apps.
-/// `defaults write dev.gridlock.Gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`
+/// `defaults write dev.gridlock.Gridlock hotkeys -dict 'ctrl+alt+tab' none 'ctrl+cmd+z' expand:zoom`
 /// overrides the default keymap. `none` removes a binding.
 @MainActor
 final class AppController: NSObject {
@@ -40,6 +40,9 @@ final class AppController: NSObject {
     center.addObserver(
       self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
     )
+    center.addObserver(
+      self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification,
       object: nil)
@@ -108,6 +111,10 @@ final class AppController: NSObject {
       gridlockLog("hotkeys: taken by another app: \(failed.map(\.description).sorted())")
     }
     gridlockLog("hotkeys: \(keymap.count - failed.count) registered")
+    // Carbon does not report a chord that another app holds, so both apps act on it.
+    if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.crowdcafe.windowmagnet").isEmpty {
+      gridlockLog("hotkeys: Magnet is running and shares the ctrl+alt chords; turn off its shortcuts")
+    }
     hotkeys = center
   }
 
@@ -139,6 +146,11 @@ final class AppController: NSObject {
     for (display, isSuspended) in sentinels.suspendedDisplays() {
       engine?.setSuspended(display, isSuspended)
     }
+  }
+
+  /// An activated app brings its windows above the header panels.
+  @objc private func appActivated() {
+    overlay?.scheduleReorder()
   }
 
   @objc private func screensChanged() {

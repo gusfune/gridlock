@@ -196,20 +196,25 @@ Remaining limitation (documented in the README): after a restart, a parked-windo
 
 If two or more candidates remain, or none match, the window falls back to the normal rule or focused-cell placement. Gridlock keeps one record per window, so duplicate titles do not overwrite each other. Restore after an app relaunch is best-effort, and the README says so.
 
-## Default keybindings (Omarchy vocabulary, `alt` as Super)
+## Default keybindings (Magnet layout for now)
 
-| Action | Key |
-|---|---|
-| Focus cell | `alt+←↑→↓` |
-| Swap cell contents | `alt+shift+←↑→↓` |
-| Move active tab to neighbour cell | `alt+ctrl+←↑→↓` |
-| Next / previous tab | `alt+tab` / `alt+shift+tab` (configurable; collides with some app switchers) |
-| Jump to tab N | `alt+ctrl+1..9` |
-| Split focused cell horizontal / vertical | `alt+\` / `alt+-` |
-| Expand horizontal / vertical / zoom | `alt+e` / `alt+shift+e` / `alt+f` |
-| Float toggle | `alt+t` |
-| Workspace N / move window to N | `alt+1..9` / `alt+shift+1..9` |
-| Reload config | `alt+shift+r` |
+The defaults follow Magnet's `ctrl+alt` shortcuts. Magnet actions with a Gridlock equivalent keep their chord; the other Gridlock actions use free `ctrl+alt` chords. Magnet's quarters, thirds, two-thirds, center, and restore have no Gridlock equivalent and stay unbound. `ctrl+alt+cmd+←/→` (Magnet next/previous display) stays free for M5.
+
+| Action | Key | Magnet action on the same key |
+|---|---|---|
+| Move active tab to neighbour cell | `ctrl+alt+←↑→↓` | left/top/right/bottom half |
+| Zoom | `ctrl+alt+return` | maximize |
+| Focus cell | `ctrl+alt+shift+←↑→↓` | none |
+| Swap cell contents | `ctrl+alt+shift+cmd+←↑→↓` | none |
+| Next / previous tab | `ctrl+alt+tab` / `ctrl+alt+shift+tab` | none |
+| Jump to tab N | `ctrl+alt+1..9` | none |
+| Split focused cell horizontal / vertical | `ctrl+alt+\` / `ctrl+alt+-` | none |
+| Expand horizontal / vertical | `ctrl+alt+h` / `ctrl+alt+v` | none |
+| Float toggle, workspaces, reload | M4–M6 | |
+
+Magnet and Gridlock cannot share these chords. Carbon does not report a chord that another app holds, so both apps act: Magnet moves the window to a half, and Gridlock snaps it back (at most 3 times per placement). Turn off Magnet's keyboard shortcuts, or quit Magnet, while Gridlock runs. Gridlock logs a warning when Magnet is running.
+
+The first table (Omarchy vocabulary, `alt` as Super) was replaced because `alt` chords take word navigation (`alt+←/→`) and typed characters (`alt+e`, `alt+-`, `alt+\`) from every app.
 
 ## Milestones
 
@@ -341,7 +346,9 @@ M3 slice 2 result (hotkeys, M3 done):
 - New module `GridlockHotkeys` (`Sources/Hotkeys`). `parseChord` reads `alt+shift+left` (modifiers `alt`/`option`, `shift`, `ctrl`, `cmd`; ANSI key positions). `parseCommand` (moved from the app) is the one command grammar for hotkeys, the command notification, and overrides. It adds `tab:next`, `tab:prev`, and `tab:1..9`. `defaultKeymap` holds the PLAN.md table except float, workspaces, and reload (M4–M6). `HotkeyCenter` registers the chords with Carbon `RegisterEventHotKey`. That needs no extra permission, and the key does not reach the frontmost app.
 - Core: `Event.jumpToTab(index)` for the focused cell. `Event` is now `Hashable`.
 - App: registers 28 hotkeys at engine start and logs chords that another app holds. Stopgap overrides until M6: `defaults write dev.gridlock.Gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`. `none` removes a binding. An invalid override set falls back to the defaults and is logged.
-- Known cost of the default table: while Gridlock runs, `alt+←/→` no longer moves by word in text fields, and `alt+e`, `alt+-`, `alt+\` no longer type `´`, `–`, `«`. Use the `hotkeys` overrides to free a chord.
+- The default table moved to Magnet's `ctrl+alt` layout (see "Default keybindings").
 - End-to-end: the new hotkeys check posts real key events (separate modifier key-downs, and fn plus numeric-pad flags on arrows, the same as the Space switch shortcut) for focus, move tab, next tab, jump to tab, zoom, and swap, and checks frames and the dump. All 9 checks pass three runs in a row.
 - Visual check (2026-10-05, screenshot): headers show the app icon and title per tab, the active tab highlight, the right-hand controls, the accent border on the focused cell, and a header per new cell after `split:v`. An empty cell shows its name.
-- A header panel can be briefly below its window right after the app raises it, until the next engine change reorders the panels. The header and its window do not overlap, so it does not show. The end-to-end check waits for the order to settle.
+- Header order fix: an AX raise or an app activation finishes after the engine reports a change and puts the window above its panel (seen in 2 of about 8 runs; the panel stayed below). The overlay now orders all panels again 150 ms after each change and after every app activation. That pass waits while a mouse button is down, because a reorder during a window drag cancelled the drag in the end-to-end check.
+- Fixture hardening: the hotkeys check fails when a snap-back happens during it, because that means another app also acted on a chord. Finder joins `managedApps` only when it has no windows, so the fixture never tiles the user's Finder windows (one run tiled an open "Recents" window before this fix).
+- With Magnet running, every check passes three runs in a row except the hotkeys check, which fails by design with 2–4 snap-backs from Magnet. The native-tab check skips while Finder has windows.

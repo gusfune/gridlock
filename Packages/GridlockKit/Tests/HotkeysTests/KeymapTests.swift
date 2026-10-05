@@ -24,24 +24,37 @@ struct KeymapTests {
     #expect(throws: KeyChordError.missingKey("alt+")) { try parseChord("alt+") }
   }
 
-  @Test("the default keymap covers the PLAN.md table with no clashes")
+  @Test("the default keymap follows Magnet and has no clashes")
   func defaults() throws {
     let keymap = try parseKeymap(defaultKeymap)
     #expect(keymap.count == defaultKeymap.count)
-    #expect(keymap[try parseChord("alt+right")] == .focusCell(.right))
-    #expect(keymap[try parseChord("alt+shift+up")] == .swap(.up))
-    #expect(keymap[try parseChord("alt+ctrl+down")] == .moveTab(.down))
-    #expect(keymap[try parseChord("alt+shift+tab")] == .cycleTab(-1))
-    #expect(keymap[try parseChord("alt+ctrl+3")] == .jumpToTab(2))
-    #expect(keymap[try parseChord("alt+\\")] == .split(.horizontal))
-    #expect(keymap[try parseChord("alt+f")] == .expand(.zoom))
+    #expect(keymap[try parseChord("ctrl+alt+left")] == .moveTab(.left))
+    #expect(keymap[try parseChord("ctrl+alt+return")] == .expand(.zoom))
+    #expect(keymap[try parseChord("ctrl+alt+shift+right")] == .focusCell(.right))
+    #expect(keymap[try parseChord("ctrl+alt+shift+cmd+up")] == .swap(.up))
+    #expect(keymap[try parseChord("ctrl+alt+shift+tab")] == .cycleTab(-1))
+    #expect(keymap[try parseChord("ctrl+alt+3")] == .jumpToTab(2))
+    #expect(keymap[try parseChord("ctrl+alt+\\")] == .split(.horizontal))
+    #expect(keymap[try parseChord("ctrl+alt+v")] == .expand(.vertical))
+  }
+
+  @Test("the default keymap leaves Magnet chords with no Gridlock equivalent free")
+  func magnetGaps() throws {
+    let keymap = try parseKeymap(defaultKeymap)
+    // Next/previous display (M5), quarters, thirds, two-thirds, center, and restore.
+    for text in [
+      "ctrl+alt+cmd+left", "ctrl+alt+cmd+right", "ctrl+alt+u", "ctrl+alt+d", "ctrl+alt+e",
+      "ctrl+alt+c", "ctrl+alt+f",
+    ] {
+      #expect(keymap[try parseChord(text)] == nil, "\(text)")
+    }
   }
 
   @Test("an override replaces a binding, and `none` removes it")
   func overrides() throws {
     let keymap = try parseKeymap(
-      defaultKeymap, overrides: ["alt+tab": "none", "alt+e": "swap:left", "ctrl+cmd+z": "expand:zoom"])
-    #expect(keymap[try parseChord("alt+tab")] == nil)
+      defaultKeymap, overrides: ["ctrl+alt+tab": "none", "alt+e": "swap:left", "ctrl+cmd+z": "expand:zoom"])
+    #expect(keymap[try parseChord("ctrl+alt+tab")] == nil)
     #expect(keymap[try parseChord("alt+e")] == .swap(.left))
     #expect(keymap[try parseChord("cmd+ctrl+z")] == .expand(.zoom))
   }

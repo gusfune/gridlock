@@ -38,21 +38,23 @@ public func parseCommand(_ text: String) -> Event? {
   }
 }
 
-/// Default chord to command, from the PLAN.md keybinding table. Float, workspaces, and reload
-/// come with M4–M6.
+/// Default chord to command. For now it follows Magnet (`ctrl+alt` prefix): the Magnet halves
+/// move the active tab to the neighbour cell, and Magnet maximize zooms. Actions with no Magnet
+/// equivalent use free `ctrl+alt` chords. `ctrl+alt+cmd+left/right` (Magnet next/previous display)
+/// stays free for M5. Float, workspaces, and reload come with M4–M6.
 public let defaultKeymap: [String: String] = {
   var map: [String: String] = [
-    "alt+tab": "tab:next", "alt+shift+tab": "tab:prev",
-    "alt+\\": "split:h", "alt+-": "split:v",
-    "alt+e": "expand:h", "alt+shift+e": "expand:v", "alt+f": "expand:zoom",
+    "ctrl+alt+return": "expand:zoom", "ctrl+alt+h": "expand:h", "ctrl+alt+v": "expand:v",
+    "ctrl+alt+tab": "tab:next", "ctrl+alt+shift+tab": "tab:prev",
+    "ctrl+alt+\\": "split:h", "ctrl+alt+-": "split:v",
   ]
   for direction in ["left", "right", "up", "down"] {
-    map["alt+\(direction)"] = "focus:\(direction)"
-    map["alt+shift+\(direction)"] = "swap:\(direction)"
-    map["alt+ctrl+\(direction)"] = "move:\(direction)"
+    map["ctrl+alt+\(direction)"] = "move:\(direction)"
+    map["ctrl+alt+shift+\(direction)"] = "focus:\(direction)"
+    map["ctrl+alt+shift+cmd+\(direction)"] = "swap:\(direction)"
   }
   for index in 1...9 {
-    map["alt+ctrl+\(index)"] = "tab:\(index)"
+    map["ctrl+alt+\(index)"] = "tab:\(index)"
   }
   return map
 }()

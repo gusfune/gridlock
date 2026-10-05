@@ -8,9 +8,15 @@ import SwiftUI
 ///
 /// Each panel sits at `.normal` level, ordered just above the active window of its cell (M0
 /// header probe). A panel never activates Gridlock, so a click keeps the managed app frontmost.
+/// Raises and app activation finish after the engine reports a change, and they put the window
+/// above its panel. So the overlay orders the panels again after `settleDelay`. That pass waits
+/// while a mouse button is down, because a reorder during a window drag cancels the drag.
 @MainActor
 final class HeaderOverlay {
+  private static let settleDelay = Duration.milliseconds(150)
   private var panels: [CellRef: (panel: NSPanel, host: HeaderHostingView)] = [:]
+  private var activeWindows: [CellRef: WindowID] = [:]
+  private var reorderTask: Task<Void, Never>?
   private let send: (Event) -> Void
 
   /// - Parameter send: Receives the events of header clicks.
@@ -25,8 +31,39 @@ final class HeaderOverlay {
       entry.panel.orderOut(nil)
       panels[ref] = nil
     }
+    activeWindows = headers.reduce(into: [:]) { $0[$1.cell] = $1.activeWindow }
     for header in headers {
       show(header)
+    }
+    scheduleReorder()
+  }
+
+  /// Orders every panel above its active window again after `settleDelay` and after the mouse
+  /// buttons are up. Repeated calls in that time give one pass.
+  func scheduleReorder() {
+    reorderTask?.cancel()
+    reorderTask = Task { [weak self] in
+      repeat {
+        try? await Task.sleep(for: Self.settleDelay)
+      } while NSEvent.pressedMouseButtons != 0 && !Task.isCancelled
+      guard !Task.isCancelled else {
+        return
+      }
+      self?.reorder()
+    }
+  }
+
+  private func reorder() {
+    for (ref, entry) in panels {
+      order(entry.panel, above: activeWindows[ref])
+    }
+  }
+
+  private func order(_ panel: NSPanel, above window: WindowID?) {
+    if let window {
+      panel.order(.above, relativeTo: Int(window))
+    } else {
+      panel.orderFront(nil)
     }
   }
 
@@ -35,11 +72,7 @@ final class HeaderOverlay {
     panels[header.cell] = entry
     entry.host.rootView = HeaderView(header: header, send: send)
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
-    if let active = header.activeWindow {
-      entry.panel.order(.above, relativeTo: Int(active))
-    } else {
-      entry.panel.orderFront(nil)
-    }
+    order(entry.panel, above: header.activeWindow)
   }
 
   private func makePanel() -> (panel: NSPanel, host: HeaderHostingView) {

@@ -85,17 +85,25 @@ private func windows(of bundleID: String) -> [AXElement] {
   }
 }
 
-/// Sends `dump` and returns the log lines it wrote.
-private func dumpLines() -> [Substring] {
-  let start = (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? Int) ?? 0
-  send("dump")
-  pause(0.5)
-  guard let data = try? Data(contentsOf: logURL), data.count > start else {
+/// The current size of the Gridlock log, to read the lines written after it.
+private func logSize() -> Int {
+  (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? Int) ?? 0
+}
+
+/// The log lines written after `offset`.
+private func logLines(since offset: Int) -> [Substring] {
+  guard let data = try? Data(contentsOf: logURL), data.count > offset else {
     return []
   }
-  return String(decoding: data[start...], as: UTF8.self).split(separator: "\n").filter {
-    $0.contains("dump: ")
-  }
+  return String(decoding: data[offset...], as: UTF8.self).split(separator: "\n")
+}
+
+/// Sends `dump` and returns the log lines it wrote.
+private func dumpLines() -> [Substring] {
+  let start = logSize()
+  send("dump")
+  pause(0.5)
+  return logLines(since: start).filter { $0.contains("dump: ") }
 }
 
 /// Sends `dump` and returns the windows per cell, keyed by `workspace/cell`.
@@ -251,7 +259,8 @@ private struct Fixture {
       return .fail("tab click did not change the active window")
     }
     let isFrontmost = waitFor { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == textEdit }
-    return isFrontmost ? .pass : .fail("TextEdit is not frontmost after the tab click")
+    let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+    return isFrontmost ? .pass : .fail("\(frontmost) is frontmost after the tab click, not TextEdit")
   }
 
   /// An app-initiated move snaps back.
@@ -312,8 +321,20 @@ private struct Fixture {
   }
 
   /// The default hotkeys drive focus, move, tab cycle, jump to tab, zoom, and swap. The check ends
-  /// in the state the commands check left: one window per cell, focus on main.
+  /// in the state the commands check left: one window per cell, focus on main. A snap-back during
+  /// the check means another app (such as Magnet) also acted on a chord, so the check fails.
   func hotkeys() -> Outcome {
+    let start = logSize()
+    let outcome = hotkeySequence()
+    guard case .pass = outcome else {
+      return outcome
+    }
+    let snapBacks = logLines(since: start).filter { $0.contains("snap back") }.count
+    return snapBacks == 0
+      ? .pass : .fail("\(snapBacks) snap-backs: another app also moved windows on these chords (Magnet?)")
+  }
+
+  private func hotkeySequence() -> Outcome {
     let all = windows(of: textEdit)
     guard all.count == 2, let inSide = dumpState()["1/side"]?.first,
       let inMain = dumpState()["1/main"]?.first,
@@ -322,37 +343,37 @@ private struct Fixture {
     else {
       return .fail("expected one TextEdit window per cell: \(dumpState())")
     }
-    press("alt+right")
+    press("ctrl+alt+shift+right")
     guard waitFor({ focusedCell() == "1/side" }) else {
-      return .fail("alt+right: focus \(focusedCell() ?? "none")")
+      return .fail("ctrl+alt+shift+right: focus \(focusedCell() ?? "none")")
     }
-    press("alt+ctrl+left")
+    press("ctrl+alt+left")
     guard waitFor({ isClose(sideWindow.frame, main) }), dumpState()["1/main"] == [inMain, inSide] else {
-      return .fail("alt+ctrl+left: \(describe(sideWindow.frame)) \(dumpState())")
+      return .fail("ctrl+alt+left: \(describe(sideWindow.frame)) \(dumpState())")
     }
-    press("alt+tab")
+    press("ctrl+alt+tab")
     guard waitFor({ activeWindow(of: "1/main") == inMain }) else {
-      return .fail("alt+tab: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
+      return .fail("ctrl+alt+tab: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
     }
-    press("alt+ctrl+2")
+    press("ctrl+alt+2")
     guard waitFor({ activeWindow(of: "1/main") == inSide }) else {
-      return .fail("alt+ctrl+2: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
+      return .fail("ctrl+alt+2: active \(activeWindow(of: "1/main").map(String.init) ?? "none")")
     }
-    press("alt+f")
+    press("ctrl+alt+return")
     guard waitFor({ isClose(sideWindow.frame, zoom) }) else {
-      return .fail("alt+f: \(describe(sideWindow.frame))")
+      return .fail("ctrl+alt+return: \(describe(sideWindow.frame))")
     }
-    press("alt+f")
-    press("alt+ctrl+right")
+    press("ctrl+alt+return")
+    press("ctrl+alt+right")
     guard waitFor({ isClose(sideWindow.frame, side) && isClose(mainWindow.frame, main) }) else {
-      return .fail("alt+ctrl+right: \(describe(sideWindow.frame))")
+      return .fail("ctrl+alt+right: \(describe(sideWindow.frame))")
     }
-    press("alt+shift+left")
+    press("ctrl+alt+shift+cmd+left")
     guard waitFor({ isClose(sideWindow.frame, main) && isClose(mainWindow.frame, side) }) else {
-      return .fail("alt+shift+left: \(describe(sideWindow.frame)) \(describe(mainWindow.frame))")
+      return .fail("ctrl+alt+shift+cmd+left: \(describe(sideWindow.frame)) \(describe(mainWindow.frame))")
     }
-    press("alt+shift+right")
-    press("alt+left")
+    press("ctrl+alt+shift+cmd+right")
+    press("ctrl+alt+shift+left")
     let isRestored = waitFor {
       isClose(sideWindow.frame, side) && isClose(mainWindow.frame, main) && focusedCell() == "1/main"
     }
@@ -452,7 +473,9 @@ private func run() throws -> Bool {
   let defaults = UserDefaults(suiteName: "dev.gridlock.Gridlock")
   let saved = (defaults?.object(forKey: "layout"), defaults?.object(forKey: "managedApps"))
   defaults?.set(layoutSource, forKey: "layout")
-  defaults?.set([textEdit, finder], forKey: "managedApps")
+  // Finder joins only when it has no windows, so the fixture never tiles the user's Finder windows.
+  let managed = windows(of: finder).isEmpty ? [textEdit, finder] : [textEdit]
+  defaults?.set(managed, forKey: "managedApps")
   defer {
     osascript("tell application \"TextEdit\" to close every window saving no")
     for app in NSRunningApplication.runningApplications(withBundleIdentifier: "dev.gridlock.Gridlock") {
