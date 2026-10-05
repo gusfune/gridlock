@@ -1,7 +1,9 @@
-// AI-generated (Claude, Gridlock M0 spike): command-line trigger for spike probes.
-// Usage: swift scripts/probe.swift <dump|spaces|new-tab|new-tab:<bundle-id>>
+// AI-generated (Claude, Gridlock M2): command-line trigger for engine commands.
+// Usage: swift scripts/probe.swift <command>
+// Commands: dump, focus:<dir>, move:<dir>, swap:<dir>, split:<h|v>, expand:<h|v|zoom>
+// where <dir> is left, right, up, or down.
 import Foundation
 
 let name = CommandLine.arguments.dropFirst().first ?? "dump"
 DistributedNotificationCenter.default().postNotificationName(
-  Notification.Name("dev.gridlock.spike.probe"), object: name, userInfo: nil, deliverImmediately: true)
+  Notification.Name("dev.gridlock.command"), object: name, userInfo: nil, deliverImmediately: true)

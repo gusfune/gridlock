@@ -18,6 +18,10 @@ targets:
     dependencies:
       - package: GridlockKit
         product: GridlockAX
+      - package: GridlockKit
+        product: GridlockCore
+      - package: GridlockKit
+        product: GridlockEngine
     info:
       path: App/Info.plist
       properties:

@@ -1,4 +1,4 @@
-// AI-generated (Claude, Gridlock M0 spike): app entry point.
+// AI-generated (Claude, Gridlock M2): app entry point.
 import AppKit
 
 /// Starts Gridlock as a menu-bar accessory app with no Dock icon.
@@ -7,7 +7,7 @@ import AppKit
 enum GridlockMain {
   static func main() {
     let app = NSApplication.shared
-    let controller = SpikeController()
+    let controller = AppController()
     app.setActivationPolicy(.accessory)
     controller.start()
     withExtendedLifetime(controller) {

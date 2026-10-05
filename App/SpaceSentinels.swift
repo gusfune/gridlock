@@ -1,5 +1,7 @@
-// AI-generated (Claude, Gridlock M0 spike): probe for native Space detection (PLAN.md M0).
+// AI-generated (Claude, Gridlock M2): native Space detection per display (PLAN.md "Native Spaces").
 import AppKit
+import GridlockCore
+import GridlockEngine
 
 /// One invisible window per display on the desktop where Gridlock starts.
 ///
@@ -7,7 +9,7 @@ import AppKit
 /// `isOnActiveSpace` on a sentinel tells whether its display shows the managed desktop.
 @MainActor
 final class SpaceSentinels {
-  private var sentinels: [(name: String, window: NSWindow)] = []
+  private var sentinels: [(display: DisplayID, window: NSWindow)] = []
 
   /// Creates one sentinel per connected display.
   func install() {
@@ -25,16 +27,12 @@ final class SpaceSentinels {
       window.ignoresMouseEvents = true
       window.isReleasedWhenClosed = false
       window.orderFront(nil)
-      return (screen.localizedName, window)
+      return (displayID(of: screen), window)
     }
-    spikeLog("spaces: installed \(sentinels.count) sentinel(s)")
   }
 
-  /// Logs whether each display shows the managed desktop.
-  func report(reason: String) {
-    for sentinel in sentinels {
-      let state = sentinel.window.isOnActiveSpace ? "managed (resume)" : "other Space (suspend)"
-      spikeLog("spaces[\(reason)]: \(sentinel.name) on \(state)")
-    }
+  /// Returns, per display, `true` when it shows another desktop and the engine must suspend it.
+  func suspendedDisplays() -> [(DisplayID, Bool)] {
+    sentinels.map { ($0.display, !$0.window.isOnActiveSpace) }
   }
 }
