@@ -373,7 +373,7 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .windowReplaced:
       false
-    case .focus, .selectTab, .cycleTab, .focusCell, .moveTab, .swap, .split, .expand:
+    case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .split, .expand:
       true
     }
   }

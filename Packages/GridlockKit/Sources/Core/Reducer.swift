@@ -5,7 +5,7 @@
 import CoreGraphics
 
 /// An OS event or a user command.
-public enum Event: Sendable {
+public enum Event: Sendable, Hashable {
   /// A window was first seen. `restoreHint` is a manual assignment restored from `state.json`.
   case windowAppeared(WindowInfo, restoreHint: CellRef? = nil)
   case windowGone(WindowID)
@@ -20,6 +20,8 @@ public enum Event: Sendable {
   case selectTab(CellRef, index: Int)
   /// Moves the active tab of the focused cell by `offset`, with wrap-around. Next tab is `1`.
   case cycleTab(Int)
+  /// Makes tab `index` of the focused cell active. A jump-to-tab hotkey sends this.
+  case jumpToTab(Int)
   case focusCell(Direction)
   /// Move the active tab of the focused cell to the neighbour cell.
   case moveTab(Direction)
@@ -70,6 +72,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.selectTab(ref, index: index)
   case .cycleTab(let offset):
     raises = next.cycleTab(offset)
+  case .jumpToTab(let index):
+    raises = next.focus.map { next.selectTab($0, index: index) } ?? []
   case .focusCell(let direction):
     raises = next.focusNeighbour(direction)
   case .moveTab(let direction):

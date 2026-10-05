@@ -320,4 +320,13 @@ struct ReducerTabTests {
     #expect(effects == [.raise(4)])
     #expect(state.workspaces[0].expansion != nil)
   }
+
+  @Test("jumpToTab selects a tab of the focused cell and ignores a missing index")
+  func jumpToTab() throws {
+    let start = try twoTabs()
+    let (state, effects) = reduce(start, .jumpToTab(0))
+    #expect(state.contents(of: code)?.active == 1)
+    #expect(effects == [.raise(1)])
+    #expect(reduce(start, .jumpToTab(5)).1.isEmpty)
+  }
 }
