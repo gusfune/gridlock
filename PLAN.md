@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1–M7 not started; M1 is next.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 code done: `GridlockEngine` and the app wiring, 49 unit tests in total; the manual check on real apps is open. M3–M7 not started.
 
 ## Context
 
@@ -275,7 +275,7 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 
 ## Next steps (resume here)
 
-Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the M0 spike app. M2 replaces its probes with the real engine. Keep `scripts/probe.swift` and the distributed-notification trigger, because the M2 integration tests drive the app the same way.
+Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the real app (M2). The M0 probes are removed. The section "M0 spike: how to run and results" describes the old spike commands and log path; use the M2 commands below.
 
 Setup on a new machine or a fresh clone:
 
@@ -294,4 +294,33 @@ M1 (next session): add a `Core` target to `Packages/GridlockKit` (`Sources/Core`
 
 M1 ends when `make test` passes with Core covering items 1 to 6. No window moves happen in M1. M2 connects Core to `GridlockAX` and applies M0 findings 1 to 9.
 
+M1 result (done): `Packages/GridlockKit/Sources/Core`, product `GridlockCore`. Decisions that M2 must know:
+
+- Core uses `CGRect` in AX coordinates (top-left origin), so the header is at `minY` of its cell. A display frame is the visible frame (no menu bar, no Dock).
+- `reduce` renders the visible scene before and after the event and emits the difference: frame writes, then header hides and shows, then raises. At start, the engine applies `initialEffects(for:)`. Windows on hidden workspaces get no effects until M5 adds parking.
+- `Event.windowAppeared` carries an optional `restoreHint`. M6 restore-hint matching fills it. Precedence: hint, then rule, then focused cell. A float rule applies only when no valid hint exists.
+- `WindowInfo.isManageable` applies M0 findings 1 and 6. The onscreen check (findings 2 and 7) stays in the engine, because it needs a settle delay.
+- `split` replaces the focused cell with a 50/50 split. The new cell ID is `<cell>-<n>`. Focus follows the moved tab. Every command except `expand` collapses an expanded cell first.
+- Not in Core yet: an OS focus-changed event, tab select and next/previous, float toggle, and workspace switching. M2 and M3 add them as reducer events.
+
 Open decisions for later milestones: TOML (`TOMLKit`) versus JSON config (decide at M6), and a GitHub remote and CI (M7).
+
+M2 result (code done, manual check open): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine`, plus `AppExecutor` in `GridlockAX`. Decisions that M3 must know:
+
+- `Engine` is a `@MainActor` state machine. It talks to windows only through `WindowBackend`. `AXWindowBackend` is the real backend; the unit tests use a fake backend that queues completions.
+- `WindowTracker` holds one `AppObserver` per regular app. All AX reads and writes run on the serial `AppExecutor` of the app. It applies findings 2 (300 ms settle delay), 3 (ID reuse check with `CFEqual`), and 4 (existence check after a destroy event).
+- Echo suppression: the engine ignores moves while a write to that window is in flight, and moves within 1 pt of the expected frame. Other moves snap back, at most `Engine.maxSnapBacks` (3) times per placement. During a mouse drag, snap-back waits for mouse up.
+- Overflow: when the app keeps a bigger size, the engine retries once, then anchors the window at the cell top-left with the accepted size. It keeps that size for the same cell size, so it does not loop. M3 shows the overflow badge.
+- Native tabs (finding 8): a new window at the frame of a managed window that went offscreen takes its tab slot (`Event.windowReplaced`). OS focus changes send `Event.windowFocused`.
+- Space sentinels are keyed by display UUID. A display that shows another desktop is suspended; on resume, the engine reads every placed window and snaps back the ones that moved.
+- Header effects are ignored until M3. Display changes are logged only; M5 remaps them.
+
+Config stopgap until M6: each display gets one workspace with the layout from `defaults write dev.gridlock.Gridlock layout '<dsl>'` (default `h(0.6, cell:main, cell:side)`). Rules come from `defaults write dev.gridlock.Gridlock rules -array 'bundle.id=cell' 'bundle.id=float'`.
+
+Commands: `swift scripts/probe.swift <command>` posts `dev.gridlock.command`. Commands are `dump`, `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, and `expand:<h|v|zoom>`, where `<dir>` is `left`, `right`, `up`, or `down`. The log is `~/Library/Logs/Gridlock/gridlock.log`.
+
+Safe manual tests: `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits Gridlock to the listed apps. Without the key, Gridlock manages every regular app.
+
+Manual check (2026-10-05, TextEdit only, two 3008×1692 displays): PASS for placement at start, snap-back after a scripted move, `move:right`, `focus:left`, `expand:zoom` on and off, `split:v`, a new window in the focused cell, window close, and app quit. Window close failed at first and was fixed: the window server keeps a closing window for about 260 ms (close animation), so the existence check after a destroy event saw it as alive. The tracker now checks again after 600 ms. In the first run, both TextEdit windows closed with no Gridlock action in the log; Gridlock has no close code path, and three more runs did not repeat it.
+
+M2 open items: check mouse-drag deferral, native tabs, and Space switches by hand (they need real input). New windows go to the focused cell even when they open on another display; M5 decides the per-display rule. Write the scripted integration fixture that drives these commands.
