@@ -36,11 +36,29 @@ public enum Event: Sendable, Hashable {
   case split(Axis)
   /// Expand or zoom the focused cell. The same command again toggles back.
   case expand(ExpandMode)
+  /// Shows a workspace on its display and focuses its entry cell. The workspace it replaces hides.
+  case activateWorkspace(String)
+  /// Sends the active tab of the focused cell to the entry cell of another workspace. Focus stays.
+  case moveToWorkspace(String)
+  /// Moves the active tab of the focused cell to the entry cell of the active workspace on the
+  /// display `offset` steps to the right (negative: left), with wrap-around. Focus follows.
+  case moveToDisplay(Int)
+  /// The connected displays changed. `added` holds new workspaces for displays seen first now.
+  /// Workspaces of a disconnected display move to the primary display (the first in the list) and
+  /// return home when it reconnects.
+  case displaysChanged([Display], added: [Workspace])
 }
 
 /// A side effect for the engine to apply through AX and the overlay.
 public enum Effect: Sendable, Equatable {
   case setFrame(WindowID, CGRect)
+  /// Hides a window of a hidden workspace at a parking frame. `restore` is its cell frame, where an
+  /// orderly quit or a crash recovery puts it back.
+  case park(WindowID, CGRect, restore: CGRect)
+  /// Hides a window by minimizing it, on a display with no safe parking corner.
+  case minimize(WindowID, restore: CGRect)
+  /// Reverses `minimize`. A `setFrame` for the same window follows.
+  case unminimize(WindowID)
   case raise(WindowID)
   case showHeader(CellRef, CGRect)
   case hideHeader(CellRef)
@@ -93,6 +111,14 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.split(axis)
   case .expand(let mode):
     raises = next.toggleExpand(mode)
+  case .activateWorkspace(let name):
+    raises = next.activateWorkspace(name)
+  case .moveToWorkspace(let name):
+    raises = next.moveToWorkspace(name)
+  case .moveToDisplay(let offset):
+    raises = next.moveToDisplay(offset)
+  case .displaysChanged(let displays, let added):
+    next.displaysChanged(displays, added: added)
   }
 
   return (next, diff(scene(of: state), scene(of: next)) + raises.map(Effect.raise))
@@ -138,15 +164,17 @@ extension State {
     return [active]
   }
 
-  /// The OS already raised the window, so this returns no raises.
+  /// The OS already raised the window, so this returns no raises. A window of a hidden workspace
+  /// (focused with cmd-tab, for example) shows its workspace.
   fileprivate mutating func focusWindow(_ window: WindowID) {
-    guard let ref = cell(of: window) else {
+    guard let ref = cell(of: window), let index = workspaceIndex(ref.workspace) else {
       return
     }
     update(ref) { $0.activate(window) }
-    if isActive(ref.workspace) {
-      focus = ref
+    if !isActive(ref.workspace), displays[workspaces[index].display] != nil {
+      activeWorkspaces[workspaces[index].display] = ref.workspace
     }
+    focus = ref
   }
 
   fileprivate mutating func focusCell(_ ref: CellRef) -> [WindowID] {
@@ -268,6 +296,74 @@ extension State {
     return contents(of: ref)?.active.map { [$0] } ?? []
   }
 
+  /// Raises the active window of every cell of the workspace, the entry cell last.
+  fileprivate mutating func activateWorkspace(_ name: String) -> [WindowID] {
+    guard let index = workspaceIndex(name), displays[workspaces[index].display] != nil,
+      let entry = entryCell(of: name)
+    else {
+      return []
+    }
+    activeWorkspaces[workspaces[index].display] = name
+    focus = entry
+    let others = workspaces[index].cells.keys.sorted().filter { $0 != entry.cell }
+    return (others + [entry.cell]).compactMap { workspaces[index].cells[$0]?.active }
+  }
+
+  /// The tab that takes the place of the sent window comes to the front.
+  fileprivate mutating func moveToWorkspace(_ name: String) -> [WindowID] {
+    guard let source = focus, source.workspace != name, let window = contents(of: source)?.active,
+      let target = entryCell(of: name)
+    else {
+      return []
+    }
+    collapse(source.workspace)
+    update(source) { $0.remove(window) }
+    update(target) { $0.append(window) }
+    return contents(of: source)?.active.map { [$0] } ?? []
+  }
+
+  fileprivate mutating func moveToDisplay(_ offset: Int) -> [WindowID] {
+    let ordered = orderedDisplays
+    guard ordered.count > 1, let source = focus, let window = contents(of: source)?.active,
+      let display = workspaceIndex(source.workspace).map({ workspaces[$0].display }),
+      let position = ordered.firstIndex(where: { $0.id == display })
+    else {
+      return []
+    }
+    let count = ordered.count
+    let targetDisplay = ordered[((position + offset) % count + count) % count].id
+    guard let name = activeWorkspaces[targetDisplay], let target = entryCell(of: name) else {
+      return []
+    }
+    return assign(window, to: target)
+  }
+
+  /// Keeps each display's active workspace when it is still there. Otherwise a display shows a
+  /// workspace whose home it is, else its first workspace.
+  fileprivate mutating func displaysChanged(_ connected: [Display], added: [Workspace]) {
+    guard let primary = connected.first else {
+      return
+    }
+    displays = Dictionary(uniqueKeysWithValues: connected.map { ($0.id, $0) })
+    let known = Set(workspaces.map(\.name))
+    workspaces += added.filter { !known.contains($0.name) }
+    for index in workspaces.indices {
+      let home = workspaces[index].home
+      workspaces[index].display = displays[home] == nil ? primary.id : home
+    }
+    let previous = activeWorkspaces
+    activeWorkspaces = [:]
+    for display in connected {
+      let candidates = workspaces.filter { $0.display == display.id }
+      let kept = previous[display.id].flatMap { name in candidates.first { $0.name == name } }
+      let chosen = kept ?? candidates.first { $0.home == display.id } ?? candidates.first
+      activeWorkspaces[display.id] = chosen?.name
+    }
+    if let current = focus, !isActive(current.workspace) {
+      focus = activeWorkspaces[primary.id].flatMap(entryCell)
+    }
+  }
+
   // MARK: Helpers
 
   /// The neighbour of the focused cell in the same workspace.
@@ -313,9 +409,25 @@ extension State {
 
 // MARK: - Scene and diff
 
-/// What the screen shows for the active workspaces: window frames and visible headers.
+/// Where the screen shows a window.
+enum WindowPlacement: Equatable {
+  case visible(CGRect)
+  /// On a hidden workspace, at a parking frame. `restore` is the cell frame.
+  case parked(CGRect, restore: CGRect)
+  /// On a hidden workspace of a display with no safe parking corner.
+  case minimized(restore: CGRect)
+
+  var isMinimized: Bool {
+    if case .minimized = self {
+      return true
+    }
+    return false
+  }
+}
+
+/// What the screen shows: window placements and visible headers.
 struct Scene: Equatable {
-  var windows: [WindowID: CGRect] = [:]
+  var windows: [WindowID: WindowPlacement] = [:]
   var headers: [CellRef: CGRect] = [:]
 }
 
@@ -352,16 +464,36 @@ private func renderedCells(of state: State) -> [RenderedCell] {
   }
 }
 
-/// Renders the active workspaces. Covered cells keep their window frames, but their headers hide.
+/// Renders the active workspaces, then parks the windows of hidden workspaces. Covered cells keep
+/// their window frames, but their headers hide.
 func scene(of state: State) -> Scene {
-  renderedCells(of: state).reduce(into: Scene()) { scene, cell in
+  var scene = renderedCells(of: state).reduce(into: Scene()) { scene, cell in
     if !cell.isCovered {
       scene.headers[cell.ref] = cell.geometry.header
     }
     for window in cell.contents.windows {
-      scene.windows[window] = cell.geometry.window
+      scene.windows[window] = .visible(cell.geometry.window)
     }
   }
+  for workspace in state.workspaces where !state.isActive(workspace.name) {
+    guard let display = state.displays[workspace.display], let frames = state.frames(of: workspace) else {
+      continue
+    }
+    let corner = parkingCorner(of: display, among: state.displays.values)
+    for (id, contents) in workspace.cells {
+      guard let restore = frames.cells[id]?.window else {
+        continue
+      }
+      for window in contents.windows {
+        scene.windows[window] =
+          corner.map {
+            .parked(parkedFrame(size: restore.size, display: display.frame, corner: $0), restore: restore)
+          }
+          ?? .minimized(restore: restore)
+      }
+    }
+  }
+  return scene
 }
 
 /// The cells a user can see and drop onto, with the geometry the screen shows. An expanded cell
@@ -374,10 +506,17 @@ public func visibleCells(of state: State) -> [CellRef: CellGeometry] {
   }
 }
 
-/// Returns frame writes, then header hides, then header shows. Sorted for stable output.
+/// Returns window effects, then header hides, then header shows. Sorted for stable output.
+/// An unminimize comes right before the frame write of the same window.
 func diff(_ old: Scene, _ new: Scene) -> [Effect] {
-  let frames = new.windows.keys.sorted().compactMap { window in
-    old.windows[window] == new.windows[window] ? nil : Effect.setFrame(window, new.windows[window]!)
+  let frames = new.windows.keys.sorted().flatMap { window -> [Effect] in
+    let before = old.windows[window]
+    let after = new.windows[window]!
+    let wasMinimized = before?.isMinimized ?? false
+    guard before != after, !(wasMinimized && after.isMinimized) else {
+      return []
+    }
+    return (wasMinimized ? [.unminimize(window)] : []) + [placementEffect(window, after)]
   }
   let hides = old.headers.keys.sorted().compactMap { ref in
     new.headers[ref] == nil ? Effect.hideHeader(ref) : nil
@@ -386,4 +525,12 @@ func diff(_ old: Scene, _ new: Scene) -> [Effect] {
     old.headers[ref] == new.headers[ref] ? nil : Effect.showHeader(ref, new.headers[ref]!)
   }
   return frames + hides + shows
+}
+
+private func placementEffect(_ window: WindowID, _ placement: WindowPlacement) -> Effect {
+  switch placement {
+  case .visible(let frame): .setFrame(window, frame)
+  case .parked(let frame, let restore): .park(window, frame, restore: restore)
+  case .minimized(let restore): .minimize(window, restore: restore)
+  }
 }

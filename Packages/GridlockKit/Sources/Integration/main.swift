@@ -28,6 +28,8 @@ private let gridlockID = "dev.gridlock.Gridlock"
 private let elsewhere = CGRect(x: 200, y: 200, width: 500, height: 400)
 private let logURL = FileManager.default.homeDirectoryForCurrentUser
   .appending(path: "Library/Logs/Gridlock/gridlock.log")
+private let stateURL = FileManager.default.homeDirectoryForCurrentUser
+  .appending(path: "Library/Application Support/Gridlock/state.json")
 
 // MARK: Helpers
 
@@ -83,6 +85,21 @@ private func windows(of bundleID: String) -> [AXElement] {
   return AXElement.application(pid: app.processIdentifier).windows.filter {
     $0.subrole == "AXStandardWindow"
   }
+}
+
+/// The window IDs of the hide records in `state.json`.
+private func storedHides() -> Set<WindowID> {
+  guard let data = try? Data(contentsOf: stateURL),
+    let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    let hidden = object["hidden"] as? [[String: Any]]
+  else {
+    return []
+  }
+  return Set(hidden.compactMap { ($0["record"] as? [String: Any])?["window"] as? WindowID })
+}
+
+private func gridlockApp() -> NSRunningApplication? {
+  NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID).first
 }
 
 /// The current size of the Gridlock log, to read the lines written after it.
@@ -226,6 +243,44 @@ private struct Fixture {
   let side: CGRect
   let zoom: CGRect
   let mainHeader: CGRect
+  /// The visible frame of the primary display.
+  let display: CGRect
+
+  /// Opens the app and waits until the engine manages every TextEdit window and shows it in a cell.
+  private func launch() -> Bool {
+    let process = Process()
+    process.executableURL = URL(filePath: "/usr/bin/open")
+    process.arguments = [appURL.path]
+    try? process.run()
+    process.waitUntilExit()
+    return waitFor(timeout: 6) {
+      let all = windows(of: textEdit)
+      let managed = Set(dumpState().values.joined())
+      return isShown(all) && all.allSatisfy { $0.windowID.map(managed.contains) ?? false }
+    }
+  }
+
+  /// `true` when every window sits in a cell of the visible workspace.
+  private func isShown(_ all: [AXElement]) -> Bool {
+    !all.isEmpty && all.allSatisfy { window in [main, side, zoom].contains { isClose(window.frame, $0) } }
+  }
+
+  /// `true` when the window is parked at the bottom-right corner, 1 pt inside the display.
+  /// macOS lifts the window so its title bar stays on screen, so the top edge is only near the bottom.
+  private func isParked(_ window: AXElement) -> Bool {
+    window.frame.map { abs($0.minX - (display.maxX - 1)) <= 1 && $0.minY >= display.maxY - 64 } ?? false
+  }
+
+  /// Shows workspace 2 and waits until every TextEdit window is parked with a hide record.
+  private func parkAll() -> Outcome? {
+    send("workspace:2")
+    let all = windows(of: textEdit)
+    let ids = Set(all.compactMap(\.windowID))
+    guard waitFor({ all.allSatisfy(isParked) && storedHides() == ids }) else {
+      return .fail("not parked: \(all.map { describe($0.frame) }), records \(storedHides())")
+    }
+    return nil
+  }
 
   /// Two TextEdit windows open before Gridlock starts. Both go to the focused cell as tabs.
   func placementAtStart() -> Outcome {
@@ -233,13 +288,115 @@ private struct Fixture {
     guard waitFor({ windows(of: textEdit).count == 2 }) else {
       return .fail("TextEdit did not open two windows")
     }
-    let process = Process()
-    process.executableURL = URL(filePath: "/usr/bin/open")
-    process.arguments = [appURL.path]
-    try? process.run()
-    process.waitUntilExit()
-    let isPlaced = waitFor(timeout: 6) { windows(of: textEdit).allSatisfy { isClose($0.frame, main) } }
+    let isPlaced = launch() && windows(of: textEdit).allSatisfy { isClose($0.frame, main) }
     return isPlaced ? .pass : .fail("frames \(windows(of: textEdit).map { describe($0.frame) })")
+  }
+
+  /// Workspace 2 parks the TextEdit windows at the bottom-right corner with hide records, and
+  /// workspace 1 brings them back and clears the records.
+  func workspaceSwitch() -> Outcome {
+    if let failure = parkAll() {
+      return failure
+    }
+    send("workspace:1")
+    let all = windows(of: textEdit)
+    let isBack = waitFor { isShown(all) && storedHides().isEmpty }
+    return isBack
+      ? .pass : .fail("after workspace:1 \(all.map { describe($0.frame) }), records \(storedHides())")
+  }
+
+  /// `send:2` parks the focused window only; workspace 2 shows it in its main cell; `send:1` and
+  /// workspace 1 bring it back.
+  func sendToWorkspace() -> Outcome {
+    let all = windows(of: textEdit)
+    let state = dumpState()
+    guard let window = all.first, let focused = window.windowID,
+      let cell = state.first(where: { $0.value.contains(focused) })?.key
+    else {
+      return .fail("no managed TextEdit window: \(state)")
+    }
+    let others = all.filter { $0.windowID != focused }
+    send(cell == "1/main" ? "focus:left" : "focus:right")
+    send("tab:\((state[cell]?.firstIndex(of: focused) ?? 0) + 1)")
+    send("send:2")
+    guard waitFor({ isParked(window) && dumpState()["2/main"] == [focused] }) else {
+      return .fail("send:2: \(describe(window.frame)), state \(dumpState())")
+    }
+    guard others.allSatisfy({ !isParked($0) }) else {
+      return .fail("send:2 parked other windows")
+    }
+    send("workspace:2")
+    guard waitFor({ isClose(window.frame, main) && others.allSatisfy(isParked) }) else {
+      return .fail("workspace:2: \(describe(window.frame))")
+    }
+    send("send:1")
+    send("workspace:1")
+    let isBack = waitFor { isShown(all) && storedHides().isEmpty }
+    return isBack ? .pass : .fail("back: \(all.map { describe($0.frame) }), state \(dumpState())")
+  }
+
+  /// `restore` brings the parked windows back and turns management off. Runs last.
+  func restoreAll() -> Outcome {
+    if let failure = parkAll() {
+      return failure
+    }
+    send("restore")
+    let all = windows(of: textEdit)
+    guard waitFor({ isShown(all) && storedHides().isEmpty }) else {
+      return .fail("after restore \(all.map { describe($0.frame) })")
+    }
+    guard let window = all.first, let frame = window.frame else {
+      return .fail("no TextEdit window")
+    }
+    // Management is off, so an app move stays.
+    window.setFrame(elsewhere)
+    pause(1)
+    let isLeftAlone = isClose(window.frame, elsewhere)
+    window.setFrame(frame)
+    guard gridlockApp() != nil else {
+      return .fail("Gridlock quit on restore")
+    }
+    return isLeftAlone ? .pass : .fail("Gridlock still manages windows after restore")
+  }
+
+  /// A normal quit puts parked windows back before Gridlock exits.
+  func quitRestores() -> Outcome {
+    guard let app = gridlockApp() else {
+      return .fail("Gridlock is not running")
+    }
+    app.terminate()
+    guard waitFor(timeout: 5, { app.isTerminated }), launch() else {
+      return .fail("Gridlock did not quit and relaunch")
+    }
+    if let failure = parkAll() {
+      return failure
+    }
+    guard let relaunched = gridlockApp() else {
+      return .fail("Gridlock is not running")
+    }
+    relaunched.terminate()
+    let all = windows(of: textEdit)
+    let isBack = waitFor(timeout: 5) { relaunched.isTerminated && isShown(all) && storedHides().isEmpty }
+    return isBack ? .pass : .fail("after quit \(all.map { describe($0.frame) }), records \(storedHides())")
+  }
+
+  /// After `kill -9` the windows stay parked; the next launch unparks them from `state.json`.
+  func crashRecovery() -> Outcome {
+    guard launch(), parkAll() == nil, let app = gridlockApp() else {
+      return .fail("Gridlock did not start and park")
+    }
+    // `forceTerminate` sends SIGTERM, which Gridlock handles as an orderly quit.
+    kill(app.processIdentifier, SIGKILL)
+    let all = windows(of: textEdit)
+    guard waitFor({ app.isTerminated }), all.allSatisfy(isParked) else {
+      return .fail("after kill: \(all.map { describe($0.frame) })")
+    }
+    let start = logSize()
+    guard launch() else {
+      return .fail("not restored after relaunch: \(all.map { describe($0.frame) })")
+    }
+    let lines = logLines(since: start).filter { $0.contains("recovery: restored") }
+    return lines.count == all.count ? .pass : .fail("recovery log: \(lines)")
   }
 
   /// The main cell header is a Gridlock panel above the active tab, lists both tabs, and a click
@@ -558,7 +715,8 @@ private func run() throws -> Bool {
     throw FixtureError(description: "layout has no main and side cells")
   }
   let fixture = Fixture(
-    appURL: URL(filePath: path), main: main, side: side, zoom: zoom, mainHeader: mainHeader)
+    appURL: URL(filePath: path), main: main, side: side, zoom: zoom, mainHeader: mainHeader,
+    display: display.frame)
   let checks: [(String, () -> Outcome)] = [
     ("placement at start", fixture.placementAtStart),
     ("header panel, tabs, and tab click", fixture.header),
@@ -570,6 +728,11 @@ private func run() throws -> Bool {
     ("Space switch suspends and reconciles", fixture.spaceSwitch),
     ("window close leaves the state", fixture.windowClose),
     ("native tab takes the slot", fixture.nativeTab),
+    ("workspace switch parks and returns", fixture.workspaceSwitch),
+    ("send to workspace", fixture.sendToWorkspace),
+    ("quit restores parked windows", fixture.quitRestores),
+    ("kill -9 then startup recovery", fixture.crashRecovery),
+    ("restore all windows", fixture.restoreAll),
   ]
   var isPassing = true
   for (name, check) in checks {

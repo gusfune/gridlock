@@ -8,7 +8,7 @@ public typealias WindowID = UInt32
 public typealias DisplayID = String
 
 /// A connected display.
-public struct Display: Sendable, Equatable {
+public struct Display: Sendable, Hashable {
   public let id: DisplayID
   /// The visible frame (without menu bar and Dock), in AX coordinates.
   public var frame: CGRect
@@ -16,6 +16,14 @@ public struct Display: Sendable, Equatable {
   public init(id: DisplayID, frame: CGRect) {
     self.id = id
     self.frame = frame
+  }
+
+  /// `CGRect` is not `Hashable`, so this hashes its four values.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(id)
+    for value in [frame.minX, frame.minY, frame.width, frame.height] {
+      hasher.combine(value)
+    }
   }
 }
 
@@ -88,15 +96,21 @@ public struct Expansion: Sendable, Hashable {
 /// A workspace: one layout on one display, with the tabs of each cell.
 public struct Workspace: Sendable, Hashable {
   public let name: String
-  public var display: DisplayID
+  /// The display that shows the workspace now. It differs from `home` while `home` is disconnected.
+  public internal(set) var display: DisplayID
+  /// The display the workspace belongs to. The workspace returns there when it reconnects.
+  public let home: DisplayID
   public internal(set) var layout: Layout
   /// One entry per cell in `layout`.
   public internal(set) var cells: [CellID: CellContents]
   public internal(set) var expansion: Expansion?
+  /// The cell that had focus last. Activation and moves into the workspace use it.
+  public internal(set) var lastFocus: CellID?
 
   public init(name: String, display: DisplayID, layout: Layout) {
     self.name = name
     self.display = display
+    home = display
     self.layout = layout
     cells = Dictionary(uniqueKeysWithValues: layout.cellIDs.map { ($0, CellContents()) })
   }
@@ -140,7 +154,13 @@ public struct State: Sendable {
   public internal(set) var workspaces: [Workspace]
   /// The visible workspace name per display.
   public internal(set) var activeWorkspaces: [DisplayID: String]
-  public internal(set) var focus: CellRef?
+  public internal(set) var focus: CellRef? {
+    didSet {
+      if let focus, let index = workspaceIndex(focus.workspace) {
+        workspaces[index].lastFocus = focus.cell
+      }
+    }
+  }
   public var rules: [Rule]
 
   /// Activates the first workspace of each display and focuses the first cell of the first one.
@@ -165,6 +185,21 @@ public struct State: Sendable {
 
   func isActive(_ workspace: String) -> Bool {
     activeWorkspaces.values.contains(workspace)
+  }
+
+  /// The cell a workspace focuses on activation: the last focused cell, else the first cell.
+  public func entryCell(of workspace: String) -> CellRef? {
+    workspaceIndex(workspace).flatMap { index in
+      let workspace = workspaces[index]
+      return (workspace.lastFocus ?? workspace.layout.cellIDs.first).map {
+        CellRef(workspace: workspace.name, cell: $0)
+      }
+    }
+  }
+
+  /// Connected displays from left to right, then top to bottom.
+  public var orderedDisplays: [Display] {
+    displays.values.sorted { ($0.frame.minX, $0.frame.minY, $0.id) < ($1.frame.minX, $1.frame.minY, $1.id) }
   }
 
   /// Returns the cell that holds `window`. O(cells).

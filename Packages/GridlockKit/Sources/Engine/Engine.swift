@@ -18,6 +18,8 @@ import GridlockCore
 /// - Focus: after a command, the active window of the focused cell takes keyboard focus.
 /// - Drops (M4): a window dragged with the mouse, a header tab, or a whole header drops on the cell
 ///   under the cursor. `dropTarget` tells the overlay where to show the preview.
+/// - Hiding (M5): windows of hidden workspaces park at a display corner or minimize. `onHide`
+///   receives the hide records before each hide, and again after each unhide completes.
 @MainActor
 public final class Engine {
   /// The unexpected moves the engine writes back for one placement before it gives up.
@@ -26,6 +28,12 @@ public final class Engine {
   public private(set) var state: State
   /// Called after every change that the header overlay shows.
   public var onChange: (() -> Void)?
+  /// Receives all hide records when they change. Called before a hide starts (write-ahead).
+  public var onHide: (([HideRecord]) -> Void)?
+  /// The windows that Gridlock hid and has not brought back yet.
+  public private(set) var hideRecords: [WindowID: HideRecord] = [:]
+  /// `false` after `restoreAll`. The engine then ignores all input.
+  public private(set) var isManaging = true
   private let backend: WindowBackend
   private let log: (String) -> Void
 
@@ -68,6 +76,9 @@ public final class Engine {
 
   /// Applies a Core event, such as a command, and writes the resulting effects.
   public func send(_ event: Event) {
+    guard isManaging else {
+      return
+    }
     let (next, effects) = reduce(state, event)
     state = next
     apply(effects)
@@ -79,7 +90,10 @@ public final class Engine {
 
   /// The headers to show: visible cells on displays that are not suspended, in stable order.
   public var headers: [Header] {
-    headerFrames.keys.sorted().compactMap { ref in
+    guard isManaging else {
+      return []
+    }
+    return headerFrames.keys.sorted().compactMap { ref in
       guard let frame = headerFrames[ref], let contents = state.contents(of: ref),
         let workspace = state.workspaces.first(where: { $0.name == ref.workspace }),
         !suspended.contains(workspace.display)
@@ -142,7 +156,9 @@ public final class Engine {
       case .window(let id): state.cell(of: id)
       case .cell(let ref): ref
       }
-    guard let source, let target = cell(at: point), target != source else {
+    guard let source, state.activeWorkspaces.values.contains(source.workspace), let target = cell(at: point),
+      target != source
+    else {
       return nil
     }
     return target
@@ -161,7 +177,7 @@ public final class Engine {
   /// Places a newly seen window. Known windows are ignored, so rules apply only once.
   public func windowAppeared(_ snapshot: WindowSnapshot) {
     let id = snapshot.info.id
-    guard owners[id] == nil else {
+    guard isManaging, owners[id] == nil else {
       return
     }
     guard snapshot.isOnscreen, !snapshot.report.isFullScreen, !isSuspended(at: snapshot.report.frame) else {
@@ -175,12 +191,15 @@ public final class Engine {
       send(.windowReplaced(old: old, new: id))
       return
     }
+    // Owner and info come first: a rule for a hidden workspace parks the window at once, and the
+    // hide record needs both.
     infos[id] = snapshot.info
+    owners[id] = snapshot.pid
     send(.windowAppeared(snapshot.info))
     if state.cell(of: id) == nil {
       infos[id] = nil
+      owners[id] = nil
     } else {
-      owners[id] = snapshot.pid
       log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
     }
   }
@@ -302,6 +321,16 @@ public final class Engine {
       case .setFrame(let id, let frame):
         placements[id] = Placement(requested: frame)
         write(id)
+      case .park(let id, let frame, let restore):
+        record(id, .parked, parkedFrame: frame, restore: restore)
+        placements[id] = Placement(requested: frame, isParked: true)
+        write(id)
+      case .minimize(let id, let restore):
+        record(id, .minimized, parkedFrame: nil, restore: restore)
+        placements[id] = nil
+        backend.setMinimized(true, of: id)
+      case .unminimize(let id):
+        backend.setMinimized(false, of: id)
       case .raise(let id):
         backend.raise(id)
       case .showHeader(let ref, let frame):
@@ -353,7 +382,60 @@ public final class Engine {
       // Exact, anchored, or limited by the app in another way: accept the result.
       placement.expected = actual
       placements[id] = placement
+      if placement.isParked {
+        hideRecords[id]?.parkedFrame = actual
+        saveHideRecords()
+      } else if hideRecords.removeValue(forKey: id) != nil {
+        saveHideRecords()
+      }
     }
+  }
+
+  // MARK: Hiding
+
+  /// Unhides every hidden window, stops management, then calls `completion`. For orderly quit and
+  /// `Restore all windows`. A window that does not answer keeps its record for startup recovery.
+  public func restoreAll(completion: @escaping @MainActor () -> Void) {
+    isManaging = false
+    dragged = [:]
+    dropTarget = nil
+    onChange?()
+    var pending = hideRecords.count
+    guard pending > 0 else {
+      completion()
+      return
+    }
+    log("engine: restoring \(pending) hidden window(s)")
+    for record in hideRecords.values.sorted(by: { $0.window < $1.window }) {
+      if record.method == .minimized {
+        backend.setMinimized(false, of: record.window)
+      }
+      backend.setFrame(record.restore, of: record.window) { [weak self] actual in
+        if actual != nil {
+          self?.hideRecords[record.window] = nil
+        }
+        pending -= 1
+        if pending == 0 {
+          self?.saveHideRecords()
+          completion()
+        }
+      }
+    }
+  }
+
+  private func record(_ id: WindowID, _ method: HideRecord.Method, parkedFrame: CGRect?, restore: CGRect) {
+    guard let pid = owners[id], let info = infos[id] else {
+      return
+    }
+    hideRecords[id] = HideRecord(
+      window: id, pid: pid, bundleID: info.bundleID, title: info.title, method: method,
+      parkedFrame: parkedFrame,
+      restore: restore)
+    saveHideRecords()
+  }
+
+  private func saveHideRecords() {
+    onHide?(hideRecords.values.sorted { $0.window < $1.window })
   }
 
   private func snapBack(_ id: WindowID, to frame: CGRect, isFight: Bool) {
@@ -392,6 +474,9 @@ public final class Engine {
   }
 
   private func forget(_ id: WindowID) {
+    if hideRecords.removeValue(forKey: id) != nil {
+      saveHideRecords()
+    }
     owners[id] = nil
     infos[id] = nil
     placements[id] = nil
@@ -426,13 +511,16 @@ private struct Placement {
   }
 
   let requested: CGRect
+  /// `true` at a parking frame of a hidden workspace.
+  let isParked: Bool
   /// The frame the app accepted. Move events at this frame are echoes.
   var expected: CGRect
   var attempt = Attempt.first
   var snapBacks = 0
 
-  init(requested: CGRect) {
+  init(requested: CGRect, isParked: Bool = false) {
     self.requested = requested
+    self.isParked = isParked
     expected = requested
   }
 }
@@ -462,10 +550,10 @@ extension Event {
   /// `true` for user commands. After a command, the focused cell's active window takes focus.
   fileprivate var isCommand: Bool {
     switch self {
-    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced:
+    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged:
       false
     case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
-      .expand:
+      .expand, .activateWorkspace, .moveToWorkspace, .moveToDisplay:
       true
     }
   }

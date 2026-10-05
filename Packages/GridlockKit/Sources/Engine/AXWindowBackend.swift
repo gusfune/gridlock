@@ -69,6 +69,13 @@ public final class AXWindowBackend: WindowBackend {
     executor(for: pid).run({ element.frameReport }, then: completion)
   }
 
+  public func setMinimized(_ isMinimized: Bool, of window: WindowID) {
+    guard let (pid, element) = windows[window] else {
+      return
+    }
+    executor(for: pid).run({ element.setMinimized(isMinimized) }, then: { _ in })
+  }
+
   public func raise(_ window: WindowID) {
     guard let (pid, element) = windows[window] else {
       return

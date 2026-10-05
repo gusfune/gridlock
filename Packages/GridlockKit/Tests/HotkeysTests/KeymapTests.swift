@@ -36,14 +36,18 @@ struct KeymapTests {
     #expect(keymap[try parseChord("ctrl+alt+3")] == .jumpToTab(2))
     #expect(keymap[try parseChord("ctrl+alt+\\")] == .split(.horizontal))
     #expect(keymap[try parseChord("ctrl+alt+v")] == .expand(.vertical))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+2")] == .activateWorkspace("2"))
+    #expect(keymap[try parseChord("ctrl+alt+shift+2")] == .moveToWorkspace("2"))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+right")] == .moveToDisplay(1))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+left")] == .moveToDisplay(-1))
   }
 
   @Test("the default keymap leaves Magnet chords with no Gridlock equivalent free")
   func magnetGaps() throws {
     let keymap = try parseKeymap(defaultKeymap)
-    // Next/previous display (M5), quarters, thirds, two-thirds, center, and restore.
+    // Quarters, thirds, two-thirds, center, and restore.
     for text in [
-      "ctrl+alt+cmd+left", "ctrl+alt+cmd+right", "ctrl+alt+u", "ctrl+alt+d", "ctrl+alt+e",
+      "ctrl+alt+u", "ctrl+alt+d", "ctrl+alt+e",
       "ctrl+alt+c", "ctrl+alt+f",
     ] {
       #expect(keymap[try parseChord(text)] == nil, "\(text)")

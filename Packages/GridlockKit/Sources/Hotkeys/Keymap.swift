@@ -2,7 +2,8 @@
 import GridlockCore
 
 /// Parses a command: `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, `expand:<h|v|zoom>`,
-/// `tab:<next|prev|1..9>`. `<dir>` is `left`, `right`, `up`, or `down`. Hotkeys, the command
+/// `tab:<next|prev|1..9>`, `workspace:<name>`, `send:<name>`, `display:<next|prev>`. `<dir>` is
+/// `left`, `right`, `up`, or `down`. Hotkeys, the command
 /// notification, and keymap overrides all use this grammar.
 public func parseCommand(_ text: String) -> Event? {
   let parts = text.split(separator: ":", maxSplits: 1).map(String.init)
@@ -33,6 +34,14 @@ public func parseCommand(_ text: String) -> Event? {
     return .cycleTab(-1)
   case ("tab", let value):
     return Int(value).flatMap { (1...9).contains($0) ? .jumpToTab($0 - 1) : nil }
+  case ("workspace", let name):
+    return .activateWorkspace(name)
+  case ("send", let name):
+    return .moveToWorkspace(name)
+  case ("display", "next"):
+    return .moveToDisplay(1)
+  case ("display", "prev"):
+    return .moveToDisplay(-1)
   default:
     return nil
   }
@@ -40,8 +49,8 @@ public func parseCommand(_ text: String) -> Event? {
 
 /// Default chord to command. For now it follows Magnet (`ctrl+alt` prefix): the Magnet halves
 /// move the active tab to the neighbour cell, and Magnet maximize zooms. Actions with no Magnet
-/// equivalent use free `ctrl+alt` chords. `ctrl+alt+cmd+left/right` (Magnet next/previous display)
-/// stays free for M5. Float, workspaces, and reload come with M4–M6.
+/// equivalent use free `ctrl+alt` chords. `ctrl+alt+cmd+left/right` follows Magnet next/previous
+/// display. Workspace chords add `cmd` (show) or `shift` (send) to the tab chords.
 public let defaultKeymap: [String: String] = {
   var map: [String: String] = [
     "ctrl+alt+return": "expand:zoom", "ctrl+alt+h": "expand:h", "ctrl+alt+v": "expand:v",
@@ -55,7 +64,12 @@ public let defaultKeymap: [String: String] = {
   }
   for index in 1...9 {
     map["ctrl+alt+\(index)"] = "tab:\(index)"
+    map["ctrl+alt+cmd+\(index)"] = "workspace:\(index)"
+    map["ctrl+alt+shift+\(index)"] = "send:\(index)"
   }
+  map["ctrl+alt+cmd+left"] = "display:prev"
+  map["ctrl+alt+cmd+right"] = "display:next"
+
   return map
 }()
 

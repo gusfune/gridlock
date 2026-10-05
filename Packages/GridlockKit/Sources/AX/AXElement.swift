@@ -146,6 +146,13 @@ public struct AXElement: @unchecked Sendable {
     AXUIElementPerformAction(raw, kAXPressAction as CFString)
   }
 
+  /// Minimizes the window to the Dock, or brings it back.
+  @discardableResult
+  public func setMinimized(_ isMinimized: Bool) -> AXError {
+    AXUIElementSetAttributeValue(
+      raw, kAXMinimizedAttribute as CFString, isMinimized ? kCFBooleanTrue : kCFBooleanFalse)
+  }
+
   /// Brings the window to the front of its app.
   public func raise() {
     AXUIElementPerformAction(raw, kAXRaiseAction as CFString)

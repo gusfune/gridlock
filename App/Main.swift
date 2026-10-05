@@ -9,7 +9,12 @@ enum GridlockMain {
     let app = NSApplication.shared
     let controller = AppController()
     app.setActivationPolicy(.accessory)
-    controller.start()
+    app.delegate = controller
+    if CommandLine.arguments.contains("--restore") {
+      controller.restoreFromCommandLine()
+    } else {
+      controller.start()
+    }
     withExtendedLifetime(controller) {
       app.run()
     }

@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers (72 unit tests, 10 end-to-end checks). M5–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers. M5 done: workspaces, parking, display remap, and window recovery (82 unit tests, 15 end-to-end checks). M6–M7 not started.
 
 ## Context
 
@@ -198,7 +198,7 @@ If two or more candidates remain, or none match, the window falls back to the no
 
 ## Default keybindings (Magnet layout for now)
 
-The defaults follow Magnet's `ctrl+alt` shortcuts. Magnet actions with a Gridlock equivalent keep their chord; the other Gridlock actions use free `ctrl+alt` chords. Magnet's quarters, thirds, two-thirds, center, and restore have no Gridlock equivalent and stay unbound. `ctrl+alt+cmd+←/→` (Magnet next/previous display) stays free for M5.
+The defaults follow Magnet's `ctrl+alt` shortcuts. Magnet actions with a Gridlock equivalent keep their chord; the other Gridlock actions use free `ctrl+alt` chords. Magnet's quarters, thirds, two-thirds, center, and restore have no Gridlock equivalent and stay unbound. `ctrl+alt+cmd+←/→` keeps Magnet's next/previous display meaning.
 
 | Action | Key | Magnet action on the same key |
 |---|---|---|
@@ -210,7 +210,10 @@ The defaults follow Magnet's `ctrl+alt` shortcuts. Magnet actions with a Gridloc
 | Jump to tab N | `ctrl+alt+1..9` | none |
 | Split focused cell horizontal / vertical | `ctrl+alt+\` / `ctrl+alt+-` | none |
 | Expand horizontal / vertical | `ctrl+alt+h` / `ctrl+alt+v` | none |
-| Float toggle, workspaces, reload | M4–M6 | |
+| Move active tab to next / previous display | `ctrl+alt+cmd+→` / `ctrl+alt+cmd+←` | next / previous display |
+| Show workspace N | `ctrl+alt+cmd+1..9` | none |
+| Send active tab to workspace N | `ctrl+alt+shift+1..9` | none |
+| Float toggle, reload | M6 | |
 
 Magnet and Gridlock cannot share these chords. Carbon does not report a chord that another app holds, so both apps act: Magnet moves the window to a half, and Gridlock snaps it back (at most 3 times per placement). Turn off Magnet's keyboard shortcuts, or quit Magnet, while Gridlock runs. Gridlock logs a warning when Magnet is running.
 
@@ -279,6 +282,8 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 9. During a native Space switch, the header order check failed twice, because the target window was offscreen. This agrees with the plan rule that headers hide while a display is suspended. Header ordering must not run while its display is suspended.
 
 ## Next steps (resume here)
+
+Current state: M5 is done (see "M5 result" at the end). Next is M6: TOML config with hot reload, `state.json` layouts and restore hints, menu-bar UI, and onboarding checks. The M1 notes below are history.
 
 Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the real app (M2). The M0 probes are removed. The section "M0 spike: how to run and results" describes the old spike commands and log path; use the M2 commands below.
 
@@ -363,3 +368,12 @@ M4 result (mouse, M4 done):
 - End-to-end check "mouse drops": a title-bar drag from main to side (the preview panel must be on screen before mouse up), a tab drag back, then two header drags that swap and swap back. It passed 6 runs in a row.
 - Open: the header tab-click check failed once in 6 runs ("tab click did not change the active window") and passed on rerun. The cause is not known. Watch it in M5. Tab reorder inside one header is not in M4.
 
+M5 result (workspaces and multi-display, M5 done):
+
+- Core: `Workspace` has a `home` display and remembers its last focused cell. New events: `activateWorkspace(name)`, `moveToWorkspace(name)` (focus stays), `moveToDisplay(offset)` (displays ordered left to right, with wrap-around), and `displaysChanged(displays, added:)`. Focusing a window of a hidden workspace (cmd-tab, Dock) shows that workspace.
+- Parking: `parkingCorner` picks bottom-right, then bottom-left; a corner is safe when a display-sized window parked there misses every other display. With no safe corner, hidden windows minimize. The scene diff emits `park`, `minimize`, and `unminimize` effects. macOS lifts a parked window until its title bar is on screen (about 32 pt above the bottom), and the engine accepts and records that frame.
+- Engine: hide records (window, pid, bundle ID, title, method, parked frame, restore frame) go to `onHide` before each hide and again after each unhide write completes. `restoreAll` unhides everything and turns management off.
+- App: `workspacesPerDisplay` (default 3) workspaces per display, numbered from 1 across the displays. `state.json` in `~/Library/Application Support/Gridlock` holds the boot time and the hide records with each owner's process start time. Every orderly quit (menu, Apple event, logout, SIGTERM) restores hidden windows first, with a 3 s limit. `Restore all windows` (menu, `restore` command, `Gridlock --restore`) restores and stops management. At start, recovery unparks a window only when boot time, pid and process start, bundle ID, window ID, title, and the parked frame all match. Matching minimized windows stay minimized and show in "Hidden by Gridlock before restart (N)". A display change remaps workspaces and reinstalls the Space sentinels.
+- Fix found by the end-to-end run: calling `NSApp.terminate` from the SIGTERM main-queue block deadlocked the quit, because the nested run loop of `.terminateLater` cannot drain the main queue from inside a main-queue block. The handler now goes through `RunLoop.main.perform`.
+- End-to-end: five new checks (workspace switch, send to workspace, quit restore, `kill -9` then startup recovery, restore all). All pass; the hotkeys check still fails while Magnet runs, by design.
+- Not done: `wasMinimizedByUser` (a window the user minimizes stays an unmanaged minimized window, it is not tracked as an inactive tab). Display hotplug is covered by unit tests only, because the fixture cannot unplug a display. The active workspace per display is not kept across restarts (M6 `state.json`).

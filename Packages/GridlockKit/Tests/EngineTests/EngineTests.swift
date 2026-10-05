@@ -15,6 +15,7 @@ private final class FakeBackend: WindowBackend {
   var writes: [WindowWrite] = []
   var raises: [WindowID] = []
   var focused: [WindowID] = []
+  var minimized: Set<WindowID> = []
   private var pending: [@MainActor () -> Void] = []
 
   func setFrame(
@@ -38,6 +39,14 @@ private final class FakeBackend: WindowBackend {
   func readFrame(of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void) {
     pending.append { [self] in
       completion(frames[window].map { FrameReport(frame: $0, isFullScreen: false) })
+    }
+  }
+
+  func setMinimized(_ isMinimized: Bool, of window: WindowID) {
+    if isMinimized {
+      minimized.insert(window)
+    } else {
+      minimized.remove(window)
     }
   }
 
@@ -84,7 +93,10 @@ private func makeEngine() throws -> (Engine, FakeBackend) {
   let state = State(
     settings: FrameSettings(gap: 8, headerHeight: 24),
     displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
-    workspaces: [Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)"))],
+    workspaces: [
+      Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)")),
+      Workspace(name: "mail", display: "main", layout: try parseLayout("cell:inbox")),
+    ],
     rules: [try Rule(app: "com.tinyspeck.slackmacgap", target: .cell(workspace: nil, cell: "chat"))])
   let backend = FakeBackend()
   return (Engine(state: state, backend: backend), backend)
@@ -356,5 +368,52 @@ struct EngineTests {
     engine.windowAppeared(snapshot(1))
     backend.flush()
     #expect(engine.headers.first { $0.cell == code }?.isOverflowing == true)
+  }
+
+  @Test("a hide record is saved before the park write and removed after the unhide write")
+  func hideRecords() throws {
+    let (engine, backend) = try makeEngine()
+    var saved: [[HideRecord]] = []
+    engine.onHide = { saved.append($0) }
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    let writes = backend.writes.count
+    engine.send(.activateWorkspace("mail"))
+    let parked = CGRect(x: 999, y: 599, width: 488, height: 560)
+    #expect(backend.writes.count == writes + 1 && backend.writes.last?.frame == parked)
+    #expect(saved.first?.first?.method == .parked && saved.first?.first?.restore == codeWindow)
+    backend.flush()
+    #expect(engine.hideRecords[1]?.parkedFrame == parked)
+    engine.send(.activateWorkspace("dev"))
+    #expect(engine.hideRecords[1] != nil)
+    backend.flush()
+    #expect(engine.hideRecords.isEmpty && saved.last == [])
+    #expect(backend.frames[1] == codeWindow)
+  }
+
+  @Test("restore all brings parked windows back and stops management")
+  func restoreAll() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.send(.activateWorkspace("mail"))
+    backend.flush()
+    var isDone = false
+    engine.restoreAll { isDone = true }
+    #expect(!isDone)
+    backend.flush()
+    #expect(isDone && engine.hideRecords.isEmpty && backend.frames[1] == codeWindow)
+    #expect(!engine.isManaging && engine.headers.isEmpty)
+    engine.windowAppeared(snapshot(2))
+    #expect(engine.state.cell(of: 2) == nil)
+  }
+
+  @Test("a closed hidden window drops its hide record")
+  func hiddenGone() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.send(.activateWorkspace("mail"))
+    backend.gone.insert(1)
+    engine.windowsMaybeGone(pid: 100)
+    #expect(engine.hideRecords.isEmpty)
   }
 }

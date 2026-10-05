@@ -9,6 +9,10 @@ private let codeWindow = CGRect(x: 8, y: 32, width: 488, height: 560)
 private let chatWindow = CGRect(x: 504, y: 32, width: 488, height: 560)
 private let code = CellRef(workspace: "dev", cell: "code")
 private let chat = CellRef(workspace: "dev", cell: "chat")
+private let inbox = CellRef(workspace: "mail", cell: "inbox")
+private let inboxWindow = CGRect(x: 8, y: 32, width: 984, height: 560)
+/// Bottom-right parking on the 1000×600 display: 1 pt stays inside.
+private let inboxParked = CGRect(x: 999, y: 599, width: 984, height: 560)
 
 private func makeState() throws -> State {
   State(
@@ -70,11 +74,11 @@ struct ReducerTests {
     #expect(effects == [.setFrame(1, chatWindow), .raise(1)])
   }
 
-  @Test("a rule for a hidden workspace places the window with no effects")
+  @Test("a rule for a hidden workspace places the window and parks it")
   func hiddenWorkspace() throws {
     let (state, effects) = reduce(try makeState(), .windowAppeared(window(1, app: "com.apple.mail")))
-    #expect(state.cell(of: 1) == CellRef(workspace: "mail", cell: "inbox"))
-    #expect(effects.isEmpty)
+    #expect(state.cell(of: 1) == inbox)
+    #expect(effects == [.park(1, inboxParked, restore: inboxWindow)])
   }
 
   @Test("float rules and unmanaged subroles leave the window alone")
@@ -385,5 +389,117 @@ struct ReducerTabTests {
     #expect(state.contents(of: code)?.active == 1)
     #expect(effects == [.raise(1)])
     #expect(reduce(start, .jumpToTab(5)).1.isEmpty)
+  }
+
+  @Test("activating a workspace parks the old one, shows the new one, and remembers focus")
+  func activateWorkspace() throws {
+    let start = run(
+      try makeState(),
+      [.windowAppeared(window(1)), .windowAppeared(window(2, app: "com.apple.mail")), .focusCell(.right)]
+    ).0
+    let (mail, effects) = reduce(start, .activateWorkspace("mail"))
+    #expect(mail.activeWorkspaces["main"] == "mail")
+    #expect(mail.focus == inbox)
+    #expect(
+      effects == [
+        .park(1, CGRect(x: 999, y: 599, width: 488, height: 560), restore: codeWindow),
+        .setFrame(2, inboxWindow),
+        .hideHeader(chat), .hideHeader(code), .showHeader(inbox, CGRect(x: 8, y: 8, width: 984, height: 24)),
+        .raise(2),
+      ])
+    let (dev, back) = reduce(mail, .activateWorkspace("dev"))
+    #expect(dev.focus == chat)
+    #expect(back.contains(.setFrame(1, codeWindow)) && back.last == .raise(1))
+    #expect(reduce(dev, .activateWorkspace("nope")).1.isEmpty)
+  }
+
+  @Test("move to workspace parks the tab in the entry cell and keeps focus")
+  func moveToWorkspace() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2))]).0
+    let (state, effects) = reduce(start, .moveToWorkspace("mail"))
+    #expect(state.contents(of: inbox)?.windows == [2])
+    #expect(state.focus == code)
+    #expect(effects == [.park(2, inboxParked, restore: inboxWindow), .raise(1)])
+    #expect(reduce(state, .moveToWorkspace("dev")).1.isEmpty)
+  }
+
+  @Test("focusing a parked window shows its workspace")
+  func focusParked() throws {
+    let start = run(
+      try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2, app: "com.apple.mail"))]
+    ).0
+    let (state, effects) = reduce(start, .windowFocused(2))
+    #expect(state.activeWorkspaces["main"] == "mail" && state.focus == inbox)
+    #expect(effects.contains(.setFrame(2, inboxWindow)))
+  }
+}
+
+/// Displays: `left` at x -1000, `center` at 0, and `right` at 1000, each 1000×600.
+private let leftDisplay = Display(id: "left", frame: CGRect(x: -1000, y: 0, width: 1000, height: 600))
+private let centerDisplay = Display(id: "center", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))
+private let rightDisplay = Display(id: "right", frame: CGRect(x: 1000, y: 0, width: 1000, height: 600))
+private let full = CGRect(x: 8, y: 32, width: 984, height: 560)
+
+/// One workspace `a` on center and one `b` on left, plus `c` hidden on center.
+private func makeMultiState(_ displays: [Display] = [centerDisplay, leftDisplay]) throws -> State {
+  let layout = try parseLayout("cell:only")
+  return State(
+    settings: FrameSettings(gap: 8, headerHeight: 24), displays: displays,
+    workspaces: [
+      Workspace(name: "a", display: "center", layout: layout),
+      Workspace(name: "b", display: "left", layout: layout),
+      Workspace(name: "c", display: "center", layout: layout),
+    ],
+    rules: [])
+}
+
+@Suite("reduce: displays")
+struct DisplayTests {
+  @Test("parking uses bottom-right, then bottom-left, and no corner between two displays")
+  func corners() {
+    let all = [leftDisplay, centerDisplay, rightDisplay]
+    #expect(parkingCorner(of: rightDisplay, among: all) == .bottomRight)
+    #expect(parkingCorner(of: leftDisplay, among: all) == .bottomLeft)
+    #expect(parkingCorner(of: centerDisplay, among: all) == nil)
+    #expect(
+      parkedFrame(size: CGSize(width: 300, height: 200), display: leftDisplay.frame, corner: .bottomLeft)
+        == CGRect(x: -1299, y: 599, width: 300, height: 200))
+  }
+
+  @Test("a display with no safe corner minimizes hidden windows and unminimizes them on return")
+  func minimized() throws {
+    let start = run(
+      try makeMultiState([centerDisplay, leftDisplay, rightDisplay]), [.windowAppeared(window(1))]
+    ).0
+    let (hidden, effects) = reduce(start, .activateWorkspace("c"))
+    #expect(effects.first == .minimize(1, restore: full))
+    let (_, back) = reduce(hidden, .activateWorkspace("a"))
+    #expect(Array(back.prefix(2)) == [.unminimize(1), .setFrame(1, full)])
+  }
+
+  @Test("move to display sends the tab to the active workspace of the next display, with wrap-around")
+  func moveToDisplay() throws {
+    let start = run(try makeMultiState(), [.windowAppeared(window(1))]).0
+    let (state, effects) = reduce(start, .moveToDisplay(1))
+    let b = CellRef(workspace: "b", cell: "only")
+    #expect(state.cell(of: 1) == b && state.focus == b)
+    #expect(effects.contains(.setFrame(1, full.offsetBy(dx: -1000, dy: 0))))
+    #expect(reduce(state, .moveToDisplay(1)).0.cell(of: 1) == CellRef(workspace: "a", cell: "only"))
+  }
+
+  @Test("a disconnected display's workspaces park on the primary display and return on reconnect")
+  func remap() throws {
+    let start = run(try makeMultiState(), [.windowAppeared(window(1)), .moveToDisplay(1)]).0
+    let (gone, effects) = reduce(start, .displaysChanged([centerDisplay], added: []))
+    #expect(gone.workspaces.first { $0.name == "b" }?.display == "center")
+    #expect(gone.activeWorkspaces == ["center": "a"])
+    #expect(gone.focus == CellRef(workspace: "a", cell: "only"))
+    #expect(effects.first == .park(1, CGRect(x: 999, y: 599, width: 984, height: 560), restore: full))
+    let (back, _) = reduce(gone, .displaysChanged([centerDisplay, leftDisplay], added: []))
+    #expect(back.activeWorkspaces == ["center": "a", "left": "b"])
+    let added = Workspace(name: "d", display: "right", layout: try parseLayout("cell:only"))
+    let (more, _) = reduce(
+      back, .displaysChanged([centerDisplay, leftDisplay, rightDisplay], added: [added]))
+    #expect(more.activeWorkspaces["right"] == "d")
   }
 }

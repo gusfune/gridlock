@@ -11,8 +11,11 @@ import GridlockEngine
 final class SpaceSentinels {
   private var sentinels: [(display: DisplayID, window: NSWindow)] = []
 
-  /// Creates one sentinel per connected display.
+  /// Creates one sentinel per connected display. Call again after a display change.
   func install() {
+    for sentinel in sentinels {
+      sentinel.window.close()
+    }
     let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
     sentinels = NSScreen.screens.map { screen in
       let window = NSWindow(

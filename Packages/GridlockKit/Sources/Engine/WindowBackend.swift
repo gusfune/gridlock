@@ -13,6 +13,8 @@ public protocol WindowBackend: AnyObject {
     _ frame: CGRect, of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
   /// Reads the current frame, or `nil` when the window is gone.
   func readFrame(of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void)
+  /// Minimizes or unminimizes the window. Calls for one window run in order with `setFrame`.
+  func setMinimized(_ isMinimized: Bool, of window: WindowID)
   /// Brings the window to the front of its app.
   func raise(_ window: WindowID)
   /// Raises the window and makes its app frontmost, so it takes keyboard focus.
