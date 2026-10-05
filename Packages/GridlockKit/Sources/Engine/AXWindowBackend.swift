@@ -1,0 +1,93 @@
+// AI-generated (Claude, Gridlock M2): `WindowBackend` over AX, with one executor per app.
+import CoreGraphics
+import Dispatch
+import GridlockAX
+import GridlockCore
+
+/// Maps window IDs to AX elements and runs every AX call on the executor of the owning app.
+@MainActor
+public final class AXWindowBackend: WindowBackend {
+  private var windows: [WindowID: (pid: Int32, element: AXElement)] = [:]
+  private var executors: [Int32: AppExecutor] = [:]
+
+  public init() {}
+
+  /// The serial executor of `pid`. Created on first use.
+  public func executor(for pid: Int32) -> AppExecutor {
+    if let executor = executors[pid] {
+      return executor
+    }
+    let executor = AppExecutor(pid: pid)
+    executors[pid] = executor
+    return executor
+  }
+
+  /// The element registered for `id`.
+  public func element(of id: WindowID) -> AXElement? {
+    windows[id]?.element
+  }
+
+  /// Registers the element of a window, so writes can reach it.
+  public func register(_ element: AXElement, id: WindowID, pid: Int32) {
+    windows[id] = (pid, element)
+  }
+
+  /// Drops the windows of `pid` that the window server no longer knows.
+  public func removeMissing(pid: Int32) {
+    for (id, window) in windows where window.pid == pid && !windowExists(id) {
+      windows[id] = nil
+    }
+  }
+
+  /// Drops all windows and the executor of a terminated app.
+  public func removeApp(pid: Int32) {
+    windows = windows.filter { $0.value.pid != pid }
+    executors[pid] = nil
+  }
+
+  public func setFrame(
+    _ frame: CGRect, of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void
+  ) {
+    guard let (pid, element) = windows[window] else {
+      DispatchQueue.main.async { completion(nil) }
+      return
+    }
+    executor(for: pid).run(
+      {
+        element.setFrame(frame)
+        return element.frame
+      }, then: completion)
+  }
+
+  public func readFrame(
+    of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void
+  ) {
+    guard let (pid, element) = windows[window] else {
+      DispatchQueue.main.async { completion(nil) }
+      return
+    }
+    executor(for: pid).run({ element.frameReport }, then: completion)
+  }
+
+  public func raise(_ window: WindowID) {
+    guard let (pid, element) = windows[window] else {
+      return
+    }
+    executor(for: pid).run({ element.raise() }, then: { _ in })
+  }
+
+  public func exists(_ window: WindowID) -> Bool {
+    windowExists(window)
+  }
+
+  public func isOnscreen(_ window: WindowID) -> Bool {
+    onscreenWindowIDs().contains(window)
+  }
+}
+
+extension AXElement {
+  /// The frame and full-screen state, or `nil` when the window is gone. Blocking AX call.
+  var frameReport: FrameReport? {
+    frame.map { FrameReport(frame: $0, isFullScreen: isFullScreen) }
+  }
+}

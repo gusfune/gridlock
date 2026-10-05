@@ -1,0 +1,313 @@
+// AI-generated (Claude, Gridlock M2): the engine loop. OS events and commands go through the Core
+// reducer, and the resulting effects become window writes through a `WindowBackend`.
+import CoreGraphics
+import GridlockCore
+
+/// Owns the Core state and keeps real windows at their cell frames.
+///
+/// Responsibilities beyond the reducer:
+/// - Echo suppression: a move event whose frame matches the last accepted frame is Gridlock's own
+///   write. Move events that arrive while a write is in flight are ignored, and the write
+///   completion checks the result.
+/// - Snap-back: an unexpected move or resize is written back. After `maxSnapBacks` for one
+///   placement, the engine accepts the app's frame, so an app that fights cannot cause a loop.
+/// - Overflow (PLAN.md "Min-size conflicts"): a result bigger than the request is retried once,
+///   then anchored at the cell top-left at the accepted size. That size is reused for the same
+///   cell size, so there is no resize loop.
+/// - Unmanaged windows: offscreen, full-screen, and windows on a suspended display are not placed.
+@MainActor
+public final class Engine {
+  /// The unexpected moves the engine writes back for one placement before it gives up.
+  public static let maxSnapBacks = 3
+
+  public private(set) var state: State
+  private let backend: WindowBackend
+  private let log: (String) -> Void
+
+  /// Owner process of each managed window.
+  private var owners: [WindowID: Int32] = [:]
+  /// Placement of each managed window on a visible workspace.
+  private var placements: [WindowID: Placement] = [:]
+  /// Writes sent and not yet completed, per window. Kept apart from `placements`, because a new
+  /// placement can replace one that still has a write in flight.
+  private var inFlight: [WindowID: Int] = [:]
+  /// The size an app accepted for a cell size it refused.
+  private var overflows: [WindowID: (cell: CGSize, accepted: CGSize)] = [:]
+  /// Windows moved during a mouse drag. They snap back on mouse up (drag-to-assign is M4).
+  private var dragged: Set<WindowID> = []
+  /// Displays that show another native desktop (PLAN.md "Native Spaces").
+  private var suspended: Set<DisplayID> = []
+
+  /// - Parameters:
+  ///   - state: The initial Core state.
+  ///   - backend: Window operations.
+  ///   - log: Receives one line per notable decision.
+  public init(state: State, backend: WindowBackend, log: @escaping (String) -> Void = { _ in }) {
+    self.state = state
+    self.backend = backend
+    self.log = log
+  }
+
+  /// Applies a Core event, such as a command, and writes the resulting effects.
+  public func send(_ event: Event) {
+    let (next, effects) = reduce(state, event)
+    state = next
+    apply(effects)
+  }
+
+  // MARK: OS events
+
+  /// Places a newly seen window. Known windows are ignored, so rules apply only once.
+  public func windowAppeared(_ snapshot: WindowSnapshot) {
+    let id = snapshot.info.id
+    guard owners[id] == nil else {
+      return
+    }
+    guard snapshot.isOnscreen, !snapshot.report.isFullScreen, !isSuspended(at: snapshot.report.frame) else {
+      return
+    }
+    if let old = replacedNativeTab(by: snapshot) {
+      log("engine: window \(id) replaces native tab \(old)")
+      forget(old)
+      owners[id] = snapshot.pid
+      send(.windowReplaced(old: old, new: id))
+      return
+    }
+    send(.windowAppeared(snapshot.info))
+    if state.cell(of: id) != nil {
+      owners[id] = snapshot.pid
+      log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
+    }
+  }
+
+  /// Marks the cell of the focused window. An unknown window is first handled as a new window.
+  public func windowFocused(_ snapshot: WindowSnapshot) {
+    windowAppeared(snapshot)
+    if owners[snapshot.info.id] != nil {
+      send(.windowFocused(snapshot.info.id))
+    }
+  }
+
+  /// Checks which windows of `pid` still exist (M0 finding 4: a destroy event has no window ID).
+  public func windowsMaybeGone(pid: Int32) {
+    for (id, owner) in owners where owner == pid && !backend.exists(id) {
+      windowGone(id)
+    }
+  }
+
+  /// Removes a window that no longer exists.
+  public func windowGone(_ id: WindowID) {
+    guard owners[id] != nil else {
+      return
+    }
+    forget(id)
+    send(.windowGone(id))
+  }
+
+  /// Removes every window of a terminated app.
+  public func appTerminated(pid: Int32) {
+    for (id, owner) in owners where owner == pid {
+      windowGone(id)
+    }
+  }
+
+  /// Handles a move or resize event with the frame read after the event.
+  ///
+  /// - Parameters:
+  ///   - id: The window.
+  ///   - report: The current frame.
+  ///   - isDragging: `true` while the left mouse button is down.
+  public func windowMoved(_ id: WindowID, report: FrameReport, isDragging: Bool) {
+    guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id) else {
+      return
+    }
+    guard !report.isFullScreen, !report.frame.isClose(to: placement.expected) else {
+      return
+    }
+    if isDragging {
+      dragged.insert(id)
+      return
+    }
+    snapBack(id, to: report.frame, isFight: true)
+  }
+
+  /// Snaps back the windows moved during the drag that just ended.
+  public func mouseReleased() {
+    let windows = dragged
+    dragged = []
+    for id in windows {
+      backend.readFrame(of: id) { [weak self] report in
+        guard let self, let report, let placement = self.placements[id],
+          !report.frame.isClose(to: placement.expected)
+        else {
+          return
+        }
+        self.snapBack(id, to: report.frame, isFight: false)
+      }
+    }
+  }
+
+  /// Suspends or resumes a display. On resume, windows that moved meanwhile snap back.
+  public func setSuspended(_ display: DisplayID, _ isSuspended: Bool) {
+    guard isSuspended != suspended.contains(display) else {
+      return
+    }
+    log("engine: display \(display) \(isSuspended ? "suspended" : "resumed")")
+    guard !isSuspended else {
+      suspended.insert(display)
+      return
+    }
+    suspended.remove(display)
+    for id in placements.keys where self.display(of: id) == display {
+      backend.readFrame(of: id) { [weak self] report in
+        guard let self, let report else {
+          return
+        }
+        self.windowMoved(id, report: report, isDragging: false)
+      }
+    }
+  }
+
+  // MARK: Effects
+
+  private func apply(_ effects: [Effect]) {
+    for effect in effects {
+      switch effect {
+      case .setFrame(let id, let frame):
+        placements[id] = Placement(requested: frame)
+        write(id)
+      case .raise(let id):
+        backend.raise(id)
+      case .showHeader, .hideHeader:
+        // The header overlay comes in M3.
+        break
+      }
+    }
+  }
+
+  /// Writes the current placement of `id`. A known overflow for this cell size is used at once.
+  private func write(_ id: WindowID) {
+    guard var placement = placements[id] else {
+      return
+    }
+    let requested = placement.requested
+    var target = requested
+    if let overflow = overflows[id], overflow.cell == requested.size {
+      target.size = overflow.accepted
+      placement.attempt = .anchored
+    }
+    placements[id] = placement
+    inFlight[id, default: 0] += 1
+    backend.setFrame(target, of: id) { [weak self] actual in
+      self?.frameApplied(id, requested: requested, actual: actual)
+    }
+  }
+
+  private func frameApplied(_ id: WindowID, requested: CGRect, actual: CGRect?) {
+    inFlight[id, default: 1] -= 1
+    guard var placement = placements[id], placement.requested == requested, let actual else {
+      // A newer placement replaced this one, or the window is gone and the destroy path cleans up.
+      return
+    }
+    let isTooBig = actual.width > requested.width + 1 || actual.height > requested.height + 1
+    switch placement.attempt {
+    case .first where isTooBig:
+      placement.attempt = .retry
+      placements[id] = placement
+      write(id)
+    case .retry where isTooBig:
+      log("engine: window \(id) overflows its cell: requested \(requested.size), accepted \(actual.size)")
+      overflows[id] = (requested.size, actual.size)
+      placement.attempt = .anchored
+      placements[id] = placement
+      write(id)
+    default:
+      // Exact, anchored, or limited by the app in another way: accept the result.
+      placement.expected = actual
+      placements[id] = placement
+    }
+  }
+
+  private func snapBack(_ id: WindowID, to frame: CGRect, isFight: Bool) {
+    guard var placement = placements[id] else {
+      return
+    }
+    if isFight {
+      guard placement.snapBacks < Self.maxSnapBacks else {
+        log("engine: window \(id) keeps moving itself; accepting \(frame)")
+        placement.expected = frame
+        placements[id] = placement
+        return
+      }
+      placement.snapBacks += 1
+    }
+    log("engine: snap back window \(id)")
+    placement.attempt = .first
+    placements[id] = placement
+    write(id)
+  }
+
+  // MARK: Helpers
+
+  /// Finds the managed window that a new native tab replaces (M0 finding 8): same app, same frame,
+  /// and no longer onscreen. Returns `nil` unless exactly one window matches.
+  private func replacedNativeTab(by snapshot: WindowSnapshot) -> WindowID? {
+    let matches = owners.compactMap { id, pid -> WindowID? in
+      guard pid == snapshot.pid, let placement = placements[id],
+        placement.expected.isClose(to: snapshot.report.frame), !backend.isOnscreen(id)
+      else {
+        return nil
+      }
+      return id
+    }
+    return matches.count == 1 ? matches[0] : nil
+  }
+
+  private func forget(_ id: WindowID) {
+    owners[id] = nil
+    placements[id] = nil
+    overflows[id] = nil
+    dragged.remove(id)
+  }
+
+  private func display(of window: WindowID) -> DisplayID? {
+    state.cell(of: window).flatMap { ref in state.workspaces.first { $0.name == ref.workspace }?.display }
+  }
+
+  private func isSuspended(window: WindowID) -> Bool {
+    display(of: window).map(suspended.contains) ?? false
+  }
+
+  /// `true` when the display under the center of `frame` is suspended.
+  private func isSuspended(at frame: CGRect) -> Bool {
+    let center = CGPoint(x: frame.midX, y: frame.midY)
+    return state.displays.values.first { $0.frame.contains(center) }.map { suspended.contains($0.id) }
+      ?? false
+  }
+}
+
+/// The frame Core asked for, and what the engine expects to see after the write.
+private struct Placement {
+  enum Attempt {
+    case first, retry, anchored
+  }
+
+  let requested: CGRect
+  /// The frame the app accepted. Move events at this frame are echoes.
+  var expected: CGRect
+  var attempt = Attempt.first
+  var snapBacks = 0
+
+  init(requested: CGRect) {
+    self.requested = requested
+    expected = requested
+  }
+}
+
+extension CGRect {
+  /// `true` when every edge is within 1 pt. AX reports whole points, and some apps round.
+  func isClose(to other: CGRect) -> Bool {
+    abs(minX - other.minX) <= 1 && abs(minY - other.minY) <= 1 && abs(maxX - other.maxX) <= 1
+      && abs(maxY - other.maxY) <= 1
+  }
+}

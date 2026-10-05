@@ -1,0 +1,225 @@
+// AI-generated (Claude, Gridlock M2): turns AX notifications and app lifecycle into engine calls.
+import AppKit
+import GridlockAX
+import GridlockCore
+
+/// Observes every regular app and feeds the engine.
+///
+/// AX attribute reads run on the app executor, so a hung app cannot block the main thread.
+/// The tracker applies these M0 findings:
+/// - Finding 2: a new window is sampled for onscreen state after `settleDelay`.
+/// - Finding 3: a new element with a known window ID means the old window is gone (ID reuse).
+/// - Finding 4: after a destroy event, the engine checks which windows of that app still exist.
+@MainActor
+public final class WindowTracker: NSObject {
+  /// The wait before a new window counts as settled. M0 measured onscreen at 300 ms.
+  public static let settleDelay = Duration.milliseconds(300)
+  /// The wait before a second existence check after a destroy event. See `handle`.
+  public static let destroyRecheckDelay = Duration.milliseconds(600)
+
+  private let engine: Engine
+  private let backend: AXWindowBackend
+  private let log: (String) -> Void
+  private let isManagedApp: (String) -> Bool
+  private var observers: [Int32: AppObserver] = [:]
+  private var mouseUpMonitor: Any?
+
+  /// - Parameter isManagedApp: Takes a bundle ID. Apps for which it returns `false` are not observed.
+  public init(
+    engine: Engine, backend: AXWindowBackend, log: @escaping (String) -> Void,
+    isManagedApp: @escaping (String) -> Bool = { _ in true }
+  ) {
+    self.engine = engine
+    self.backend = backend
+    self.log = log
+    self.isManagedApp = isManagedApp
+  }
+
+  /// Starts observing. Call after the Accessibility grant exists.
+  public func start() {
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(
+      self, selector: #selector(appLaunched(_:)), name: NSWorkspace.didLaunchApplicationNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(appTerminated(_:)), name: NSWorkspace.didTerminateApplicationNotification,
+      object: nil)
+    // The global monitor handler runs on the main thread.
+    mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+      MainActor.assumeIsolated { self?.engine.mouseReleased() }
+    }
+    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+      observe(app)
+    }
+  }
+
+  /// Stops all observers and the mouse monitor.
+  public func stop() {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    if let mouseUpMonitor {
+      NSEvent.removeMonitor(mouseUpMonitor)
+    }
+    mouseUpMonitor = nil
+    for observer in observers.values {
+      observer.stop()
+    }
+    observers = [:]
+  }
+
+  // MARK: Apps
+
+  private func observe(_ app: NSRunningApplication) {
+    let pid = app.processIdentifier
+    guard observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier else {
+      return
+    }
+    let bundleID = app.bundleIdentifier ?? ""
+    guard isManagedApp(bundleID) else {
+      return
+    }
+    let observer = AppObserver(pid: pid) { [weak self] event, element in
+      self?.handle(event, element: element, pid: pid, bundleID: bundleID)
+    }
+    guard let observer else {
+      log("tracker: cannot observe \(app.localizedName ?? bundleID)")
+      return
+    }
+    observers[pid] = observer
+    scan(pid: pid, bundleID: bundleID)
+  }
+
+  /// Reports the existing windows of an app, then its focused window.
+  private func scan(pid: Int32, bundleID: String) {
+    let app = AXElement.application(pid: pid)
+    backend.executor(for: pid).run(
+      { (app.windows.compactMap(WindowRead.init), app.focusedWindow.flatMap(WindowRead.init)) },
+      then: { [weak self] windows, focused in
+        guard let self else {
+          return
+        }
+        for read in windows {
+          self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
+        }
+        if let focused, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+          self.engine.windowFocused(self.snapshot(focused, pid: pid, bundleID: bundleID))
+        }
+      })
+  }
+
+  @objc private func appLaunched(_ note: Notification) {
+    guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+      app.activationPolicy == .regular
+    else {
+      return
+    }
+    observe(app)
+  }
+
+  @objc private func appTerminated(_ note: Notification) {
+    guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+      return
+    }
+    let pid = app.processIdentifier
+    observers.removeValue(forKey: pid)?.stop()
+    engine.appTerminated(pid: pid)
+    backend.removeApp(pid: pid)
+  }
+
+  // MARK: Window events
+
+  private func handle(_ event: WindowEvent, element: AXElement, pid: Int32, bundleID: String) {
+    switch event {
+    case .windowCreated:
+      observers[pid]?.watchDestroyed(element)
+      read(element, pid: pid) { [weak self] read in
+        guard let self else {
+          return
+        }
+        Task { @MainActor in
+          try? await Task.sleep(for: Self.settleDelay)
+          self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
+        }
+      }
+    case .elementDestroyed:
+      checkGone(pid: pid)
+      // The window server keeps a closing window until its close animation ends (259 ms for TextEdit).
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: Self.destroyRecheckDelay)
+        self?.checkGone(pid: pid)
+      }
+    case .focusedWindowChanged:
+      read(element, pid: pid) { [weak self] read in
+        guard let self else {
+          return
+        }
+        self.engine.windowFocused(self.snapshot(read, pid: pid, bundleID: bundleID))
+      }
+    case .windowMoved, .windowResized:
+      backend.executor(for: pid).run(
+        { element.windowID.flatMap { id in element.frameReport.map { (id, $0) } } },
+        then: { [weak self] result in
+          guard let (id, report) = result else {
+            return
+          }
+          self?.engine.windowMoved(id, report: report, isDragging: NSEvent.pressedMouseButtons & 1 != 0)
+        })
+    }
+  }
+
+  private func checkGone(pid: Int32) {
+    engine.windowsMaybeGone(pid: pid)
+    backend.removeMissing(pid: pid)
+  }
+
+  /// Reads a window on the app executor. A known ID on a new element means the old window is gone.
+  private func read(
+    _ element: AXElement, pid: Int32, then: @escaping @MainActor @Sendable (WindowRead) -> Void
+  ) {
+    backend.executor(for: pid).run(
+      { WindowRead(element) },
+      then: { [weak self] read in
+        guard let self, let read else {
+          return
+        }
+        if let known = self.backend.element(of: read.id), !CFEqual(known.raw, read.element.raw) {
+          self.log("tracker: window ID \(read.id) reused by a new element")
+          self.engine.windowGone(read.id)
+        }
+        then(read)
+      })
+  }
+
+  /// Registers the element with the backend and builds the engine input.
+  private func snapshot(_ read: WindowRead, pid: Int32, bundleID: String) -> WindowSnapshot {
+    backend.register(read.element, id: read.id, pid: pid)
+    let info = WindowInfo(
+      id: read.id, bundleID: bundleID, title: read.title, role: read.role, subrole: read.subrole,
+      hasZoomButton: read.hasZoomButton)
+    return WindowSnapshot(info: info, pid: pid, report: read.report, isOnscreen: backend.isOnscreen(read.id))
+  }
+}
+
+/// The attributes of one window, read in one pass on the app executor.
+private struct WindowRead: Sendable {
+  let element: AXElement
+  let id: WindowID
+  let role: String
+  let subrole: String
+  let title: String
+  let hasZoomButton: Bool
+  let report: FrameReport
+
+  /// Returns `nil` for elements that are not live windows.
+  nonisolated init?(_ element: AXElement) {
+    guard let id = element.windowID, let report = element.frameReport else {
+      return nil
+    }
+    self.element = element
+    self.id = id
+    role = element.role ?? ""
+    subrole = element.subrole ?? ""
+    title = element.title ?? ""
+    hasZoomButton = element.hasZoomButton
+    self.report = report
+  }
+}

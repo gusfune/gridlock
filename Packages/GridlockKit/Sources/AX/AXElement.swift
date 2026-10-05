@@ -10,7 +10,10 @@ private func axUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePoi
 ///
 /// Every call is a synchronous IPC round trip to the owning app. A hung app blocks the caller
 /// until the messaging timeout expires, so callers set a short timeout on application elements.
-public struct AXElement {
+///
+/// `@unchecked Sendable`: an `AXUIElement` is an immutable CF reference, and the AX client API
+/// can be called from any thread. `AppExecutor` runs the calls off the main thread.
+public struct AXElement: @unchecked Sendable {
   /// The wrapped element.
   public let raw: AXUIElement
 
@@ -50,6 +53,14 @@ public struct AXElement {
     }
     // The type ID check above guarantees the cast.
     return AXElement(raw as! AXUIElement)
+  }
+
+  /// `true` when the window is in native full screen.
+  public var isFullScreen: Bool { value("AXFullScreen") as? Bool ?? false }
+
+  /// `true` when the window has a zoom or full-screen button (M0 finding 6).
+  public var hasZoomButton: Bool {
+    value(kAXZoomButtonAttribute) != nil || value(kAXFullScreenButtonAttribute) != nil
   }
 
   /// `true` when the window is minimized to the Dock.
