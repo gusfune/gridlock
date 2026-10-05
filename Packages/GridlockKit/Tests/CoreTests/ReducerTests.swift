@@ -281,3 +281,43 @@ struct ReducerFocusTests {
     #expect(effects == [.setFrame(7, codeWindow)])
   }
 }
+
+@Suite("reduce: tabs")
+struct ReducerTabTests {
+  private func twoTabs() throws -> State {
+    run(
+      try makeState(),
+      [
+        .windowAppeared(window(1)), .windowAppeared(window(2)), .windowAppeared(window(3)),
+        .windowAppeared(window(4, app: "com.tinyspeck.slackmacgap")),
+      ]
+    ).0
+  }
+
+  @Test("selectTab activates the tab, focuses its cell, and raises it")
+  func selectTab() throws {
+    let start = run(try twoTabs(), [.focusCell(.right)]).0
+    let (state, effects) = reduce(start, .selectTab(code, index: 0))
+    #expect(state.contents(of: code)?.active == 1)
+    #expect(state.focus == code)
+    #expect(effects == [.raise(1)])
+    #expect(reduce(state, .selectTab(code, index: 9)).1.isEmpty)
+  }
+
+  @Test("cycleTab wraps in both directions")
+  func cycleTab() throws {
+    let start = try twoTabs()
+    #expect(reduce(start, .cycleTab(1)).0.contents(of: code)?.active == 1)
+    #expect(reduce(start, .cycleTab(-1)).0.contents(of: code)?.active == 2)
+    #expect(reduce(start, .cycleTab(-1)).1 == [.raise(2)])
+  }
+
+  @Test("focus moves focus to a cell and keeps an expansion")
+  func focusRef() throws {
+    let start = run(try twoTabs(), [.expand(.horizontal)]).0
+    let (state, effects) = reduce(start, .focus(chat))
+    #expect(state.focus == chat)
+    #expect(effects == [.raise(4)])
+    #expect(state.workspaces[0].expansion != nil)
+  }
+}

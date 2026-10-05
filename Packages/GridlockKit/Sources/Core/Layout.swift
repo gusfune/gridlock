@@ -38,7 +38,7 @@ public indirect enum Layout: Sendable, Hashable {
   }
 
   /// Returns the name of the cell `id`, or `nil` when the tree has no such cell.
-  func name(of id: CellID) -> String? {
+  public func name(of id: CellID) -> String? {
     switch self {
     case .cell(let cellID, let name):
       return cellID == id ? name : nil

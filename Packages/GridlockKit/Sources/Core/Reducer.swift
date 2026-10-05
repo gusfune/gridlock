@@ -14,6 +14,12 @@ public enum Event: Sendable {
   /// A native tab (`new`) took the place of `old` at the same frame (M0 finding 8).
   /// `new` keeps the tab slot of `old`.
   case windowReplaced(old: WindowID, new: WindowID)
+  /// Focuses a cell, such as the cell of a clicked header. Does not collapse an expanded cell.
+  case focus(CellRef)
+  /// Makes tab `index` of a cell active and focuses the cell. A header tab click sends this.
+  case selectTab(CellRef, index: Int)
+  /// Moves the active tab of the focused cell by `offset`, with wrap-around. Next tab is `1`.
+  case cycleTab(Int)
   case focusCell(Direction)
   /// Move the active tab of the focused cell to the neighbour cell.
   case moveTab(Direction)
@@ -58,6 +64,12 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     if let ref = next.cell(of: old), next.cell(of: new) == nil {
       next.update(ref) { $0.replace(old, with: new) }
     }
+  case .focus(let ref):
+    raises = next.focusCell(ref)
+  case .selectTab(let ref, let index):
+    raises = next.selectTab(ref, index: index)
+  case .cycleTab(let offset):
+    raises = next.cycleTab(offset)
   case .focusCell(let direction):
     raises = next.focusNeighbour(direction)
   case .moveTab(let direction):
@@ -122,6 +134,30 @@ extension State {
     if isActive(ref.workspace) {
       focus = ref
     }
+  }
+
+  fileprivate mutating func focusCell(_ ref: CellRef) -> [WindowID] {
+    guard contents(of: ref) != nil, isActive(ref.workspace) else {
+      return []
+    }
+    focus = ref
+    return contents(of: ref)?.active.map { [$0] } ?? []
+  }
+
+  fileprivate mutating func selectTab(_ ref: CellRef, index: Int) -> [WindowID] {
+    guard let windows = contents(of: ref)?.windows, windows.indices.contains(index) else {
+      return []
+    }
+    update(ref) { $0.activate(windows[index]) }
+    return focusCell(ref)
+  }
+
+  fileprivate mutating func cycleTab(_ offset: Int) -> [WindowID] {
+    guard let ref = focus, let contents = contents(of: ref), !contents.windows.isEmpty else {
+      return []
+    }
+    let count = contents.windows.count
+    return selectTab(ref, index: ((contents.activeIndex + offset) % count + count) % count)
   }
 
   fileprivate mutating func focusNeighbour(_ direction: Direction) -> [WindowID] {
