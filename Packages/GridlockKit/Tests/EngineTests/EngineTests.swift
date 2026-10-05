@@ -416,4 +416,38 @@ struct EngineTests {
     engine.windowsMaybeGone(pid: 100)
     #expect(engine.hideRecords.isEmpty)
   }
+
+  @Test("a restore hint gets the creation order and places the window before rules")
+  func restoreHint() throws {
+    let (engine, backend) = try makeEngine()
+    var orders: [Int] = []
+    engine.restoreHint = { snapshot, order in
+      orders.append(order)
+      return snapshot.info.id == 7 ? chat : nil
+    }
+    engine.windowAppeared(snapshot(5))
+    engine.windowAppeared(snapshot(7))
+    engine.windowAppeared(snapshot(3))
+    backend.flush()
+    #expect(orders == [0, 1, 0])
+    #expect(engine.state.cell(of: 7) == chat)
+    #expect(engine.state.cell(of: 5) == code)
+    #expect(engine.managedWindow(7)?.pid == 100)
+  }
+
+  @Test("a floated window is not snapped back, and comes back when toggled again")
+  func floating() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowFocused(snapshot(1))
+    backend.flush()
+    engine.send(.toggleFloat)
+    backend.flush()
+    let writes = backend.writes.count
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
+    backend.flush()
+    #expect(backend.writes.count == writes)
+    engine.send(.toggleFloat)
+    backend.flush()
+    #expect(backend.frames[1] == codeWindow)
+  }
 }

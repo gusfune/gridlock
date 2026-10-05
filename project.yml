@@ -19,6 +19,8 @@ targets:
       - package: GridlockKit
         product: GridlockAX
       - package: GridlockKit
+        product: GridlockConfig
+      - package: GridlockKit
         product: GridlockCore
       - package: GridlockKit
         product: GridlockEngine

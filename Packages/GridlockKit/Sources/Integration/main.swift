@@ -30,6 +30,26 @@ private let logURL = FileManager.default.homeDirectoryForCurrentUser
   .appending(path: "Library/Logs/Gridlock/gridlock.log")
 private let stateURL = FileManager.default.homeDirectoryForCurrentUser
   .appending(path: "Library/Application Support/Gridlock/state.json")
+private let configURL = FileManager.default.homeDirectoryForCurrentUser
+  .appending(path: ".config/gridlock/gridlock.toml")
+private let baseConfig = "layout = \"\(layoutSource)\"\n"
+private let halfLayout = "h(0.5, cell:main, cell:side)"
+
+/// Writes the fixture `gridlock.toml`. Gridlock polls the file once per second.
+private func writeConfig(_ text: String) {
+  try? FileManager.default.createDirectory(
+    at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try? Data(text.utf8).write(to: configURL)
+}
+
+/// Puts back a file that the fixture replaced, or removes the fixture file when there was none.
+private func restoreFile(_ url: URL, _ data: Data?) {
+  if let data {
+    try? data.write(to: url)
+  } else {
+    try? FileManager.default.removeItem(at: url)
+  }
+}
 
 // MARK: Helpers
 
@@ -247,17 +267,112 @@ private struct Fixture {
   let display: CGRect
 
   /// Opens the app and waits until the engine manages every TextEdit window and shows it in a cell.
+  /// Gridlock restores the visible workspaces of its last run, so this shows workspace 1.
   private func launch() -> Bool {
+    open()
+    return waitFor(timeout: 6) {
+      send("workspace:1")
+      let all = windows(of: textEdit)
+      let managed = Set(dumpState().values.joined())
+      return isShown(all) && all.allSatisfy { $0.windowID.map(managed.contains) ?? false }
+    }
+  }
+
+  private func open() {
     let process = Process()
     process.executableURL = URL(filePath: "/usr/bin/open")
     process.arguments = [appURL.path]
     try? process.run()
     process.waitUntilExit()
-    return waitFor(timeout: 6) {
-      let all = windows(of: textEdit)
-      let managed = Set(dumpState().values.joined())
-      return isShown(all) && all.allSatisfy { $0.windowID.map(managed.contains) ?? false }
+  }
+
+  /// Quits Gridlock in order and waits until it exits.
+  private func quit() -> Bool {
+    guard let app = gridlockApp() else {
+      return false
     }
+    app.terminate()
+    return waitFor(timeout: 5) { app.isTerminated }
+  }
+
+  /// The window frames of every cell of `source` on the primary display.
+  private func windowFrames(_ source: String) -> [CGRect] {
+    guard let layout = try? parseLayout(source) else {
+      return []
+    }
+    return LayoutFrames(layout: layout, display: display, settings: settings).cells.values.map(\.window)
+  }
+
+  /// A saved `gridlock.toml` with a new ratio moves the windows; the old file moves them back.
+  func hotReload() -> Outcome {
+    let all = windows(of: textEdit)
+    let half = windowFrames(halfLayout)
+    writeConfig("layout = \"\(halfLayout)\"\n")
+    guard waitFor(timeout: 4, { all.allSatisfy { window in half.contains { isClose(window.frame, $0) } } })
+    else {
+      return .fail("ratio change: \(all.map { describe($0.frame) })")
+    }
+    writeConfig(baseConfig)
+    return waitFor(timeout: 4) { isShown(all) } ? .pass : .fail("revert: \(all.map { describe($0.frame) })")
+  }
+
+  /// An invalid file is logged and the last valid config stays.
+  func invalidConfig() -> Outcome {
+    let all = windows(of: textEdit)
+    let start = logSize()
+    writeConfig("gap = \"wide\"\n")
+    let isRejected = waitFor(timeout: 4) {
+      logLines(since: start).contains {
+        $0.contains("config: invalid") && $0.contains("\"gap\" must be a number")
+      }
+    }
+    guard isRejected else {
+      return .fail("no rejection in the log")
+    }
+    pause(1.5)
+    guard isShown(all) else {
+      return .fail("invalid config moved windows: \(all.map { describe($0.frame) })")
+    }
+    writeConfig(baseConfig)
+    return .pass
+  }
+
+  /// A split survives a restart and a reload of an unchanged layout, and the window in the new cell
+  /// returns there from its restore hint. A changed TOML layout drops the split.
+  func layoutEditPersists() -> Outcome {
+    if dumpState()["1/main"]?.isEmpty != false {
+      send("focus:right")
+      send("move:left")
+    }
+    send("focus:left")
+    send("split:v")
+    guard waitFor({ dumpState()["1/main-2"]?.count == 1 }), let moved = dumpState()["1/main-2"]?.first else {
+      return .fail("split: \(dumpState())")
+    }
+    guard quit() else {
+      return .fail("Gridlock did not quit")
+    }
+    open()
+    guard waitFor(timeout: 6, { dumpState()["1/main-2"] == [moved] }) else {
+      return .fail("after restart: \(dumpState())")
+    }
+    writeConfig(baseConfig + "# unchanged layout\n")
+    pause(2)
+    guard dumpState()["1/main-2"] == [moved] else {
+      return .fail("unchanged reload dropped the split: \(dumpState())")
+    }
+    let start = logSize()
+    writeConfig("layout = \"\(halfLayout)\"\n")
+    let isDropped = waitFor(timeout: 4) {
+      dumpState()["1/main-2"] == nil
+        && logLines(since: start).contains { $0.contains("dropped layout edits of 1") }
+    }
+    guard isDropped else {
+      return .fail("edited TOML kept the split: \(dumpState())")
+    }
+    writeConfig(baseConfig)
+    let all = windows(of: textEdit)
+    return waitFor(timeout: 4) { isShown(all) } ? .pass : .fail("revert: \(all.map { describe($0.frame) })")
   }
 
   /// `true` when every window sits in a cell of the visible workspace.
@@ -385,6 +500,8 @@ private struct Fixture {
     guard launch(), parkAll() == nil, let app = gridlockApp() else {
       return .fail("Gridlock did not start and park")
     }
+    // The engine saves the parked frame that the app accepted shortly after the window moves.
+    pause(1)
     // `forceTerminate` sends SIGTERM, which Gridlock handles as an orderly quit.
     kill(app.processIdentifier, SIGKILL)
     let all = windows(of: textEdit)
@@ -425,12 +542,19 @@ private struct Fixture {
       let top = windowStack().prefix(8).map { "\($0.id)@\($0.pid) \(describe($0.bounds))" }
       return .fail("header panel is not above the active window \(active); stack \(top)")
     }
-    let line = dumpLines().first { $0.contains("dump: header 1/main") } ?? ""
+    // Scans add windows in creation order, so the active tab depends on which window has focus.
+    // The second tab is made active, so a click on the first tab changes it.
+    send("focus:left")
+    send("tab:2")
+    let line =
+      waitFor({ dumpLines().contains { $0.contains("dump: header 1/main") && $0.contains("active 1") } })
+      ? dumpLines().first { $0.contains("dump: header 1/main") } ?? "" : ""
     guard line.contains("Untitled"), line.contains("active 1") else {
       return .fail("header dump: \(line)")
     }
+    let second = activeWindow(of: "1/main")
     click(at: CGPoint(x: mainHeader.minX + 40, y: mainHeader.midY))
-    guard waitFor({ activeWindow(of: "1/main") != active }) else {
+    guard waitFor({ activeWindow(of: "1/main") != second }) else {
       return .fail("tab click did not change the active window")
     }
     let isFrontmost = waitFor { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == textEdit }
@@ -687,22 +811,33 @@ private func run() throws -> Bool {
     throw FixtureError(
       description: "close all TextEdit windows first; the fixture closes its windows unsaved")
   }
-  for app in NSRunningApplication.runningApplications(withBundleIdentifier: "dev.gridlock.Gridlock") {
+  let running = NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID)
+  for app in running {
     app.terminate()
   }
+  guard waitFor(timeout: 5, { running.allSatisfy(\.isTerminated) }) else {
+    throw FixtureError(description: "Gridlock did not quit")
+  }
+  // The fixture runs with its own config and a fresh state.json, and puts the user's files back.
+  let savedConfig = try? Data(contentsOf: configURL)
+  let savedState = try? Data(contentsOf: stateURL)
+  try? FileManager.default.removeItem(at: stateURL)
+  writeConfig(baseConfig)
   let defaults = UserDefaults(suiteName: "dev.gridlock.Gridlock")
-  let saved = (defaults?.object(forKey: "layout"), defaults?.object(forKey: "managedApps"))
-  defaults?.set(layoutSource, forKey: "layout")
+  let savedManaged = defaults?.object(forKey: "managedApps")
   // Finder joins only when it has no windows, so the fixture never tiles the user's Finder windows.
   let managed = windows(of: finder).isEmpty ? [textEdit, finder] : [textEdit]
   defaults?.set(managed, forKey: "managedApps")
   defer {
     osascript("tell application \"TextEdit\" to close every window saving no")
-    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "dev.gridlock.Gridlock") {
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID)
+    for app in running {
       app.terminate()
     }
-    defaults?.set(saved.0, forKey: "layout")
-    defaults?.set(saved.1, forKey: "managedApps")
+    _ = waitFor(timeout: 5) { running.allSatisfy(\.isTerminated) }
+    defaults?.set(savedManaged, forKey: "managedApps")
+    restoreFile(configURL, savedConfig)
+    restoreFile(stateURL, savedState)
   }
 
   guard let display = currentDisplays().first else {
@@ -730,6 +865,9 @@ private func run() throws -> Bool {
     ("native tab takes the slot", fixture.nativeTab),
     ("workspace switch parks and returns", fixture.workspaceSwitch),
     ("send to workspace", fixture.sendToWorkspace),
+    ("config hot reload", fixture.hotReload),
+    ("invalid config keeps the last valid one", fixture.invalidConfig),
+    ("split persists across restart and reload", fixture.layoutEditPersists),
     ("quit restores parked windows", fixture.quitRestores),
     ("kill -9 then startup recovery", fixture.crashRecovery),
     ("restore all windows", fixture.restoreAll),

@@ -5,7 +5,7 @@
 import CoreGraphics
 
 /// Gap and header size, in points.
-public struct FrameSettings: Sendable, Equatable {
+public struct FrameSettings: Sendable, Hashable {
   /// Space around the display edge and between cells.
   public var gap: CGFloat
   /// Height of the header strip at the top of each cell.

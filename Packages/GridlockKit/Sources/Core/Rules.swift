@@ -16,7 +16,7 @@ public enum RuleError: Error, Equatable {
 }
 
 /// Matches windows by bundle ID and an optional title regular expression.
-public struct Rule: Sendable, Equatable {
+public struct Rule: Sendable, Hashable {
   public let app: String
   public let titlePattern: String?
   public let target: RuleTarget
@@ -55,6 +55,13 @@ public struct Rule: Sendable, Equatable {
 
   public static func == (lhs: Rule, rhs: Rule) -> Bool {
     lhs.app == rhs.app && lhs.titlePattern == rhs.titlePattern && lhs.target == rhs.target
+  }
+
+  /// The compiled regular expression follows from `titlePattern`, so it is left out.
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(app)
+    hasher.combine(titlePattern)
+    hasher.combine(target)
   }
 }
 

@@ -1,0 +1,267 @@
+import CoreGraphics
+import Foundation
+import GridlockCore
+import GridlockEngine
+import Testing
+
+@testable import GridlockConfig
+
+@Suite("TOML")
+struct TomlTests {
+  @Test("reads keys, tables, arrays of tables, and every value type")
+  func values() throws {
+    let root = try parseToml(
+      """
+      # comment
+      gap = 8            # trailing comment
+      ratio = 0.5
+      big = 1_000
+      on = true
+      name = "a \\"b\\""
+      path = 'C:\\raw'
+      apps = [
+        "one",   # inside an array
+        "two",
+      ]
+      [keys]
+      "ctrl+alt+x" = "none"
+      [[rule]]
+      app = "x"
+      [[rule]]
+      app = "y"
+      """)
+    #expect(root["gap"] == .integer(8))
+    #expect(root["ratio"] == .float(0.5))
+    #expect(root["big"] == .integer(1000))
+    #expect(root["on"] == .bool(true))
+    #expect(root["name"] == .string("a \"b\""))
+    #expect(root["path"] == .string("C:\\raw"))
+    #expect(root["apps"] == .array([.string("one"), .string("two")]))
+    #expect(root["keys"] == .table(["ctrl+alt+x": .string("none")]))
+    #expect(root["rule"] == .array([.table(["app": .string("x")]), .table(["app": .string("y")])]))
+  }
+
+  @Test("reports the line of an error")
+  func errors() {
+    #expect(throws: TomlError(line: 2, message: "key \"a\" is set twice")) { try parseToml("a = 1\na = 2") }
+    #expect(throws: TomlError(line: 1, message: "unterminated string")) { try parseToml("a = \"x") }
+    #expect(throws: TomlError(line: 3, message: "invalid value \"nope\"")) { try parseToml("\n\nx = nope") }
+    #expect(throws: TomlError(line: 1, message: "dotted keys are not supported")) { try parseToml("a.b = 1") }
+    #expect(throws: TomlError(line: 1, message: "inline tables are not supported")) {
+      try parseToml("a = {}")
+    }
+    #expect(throws: TomlError(line: 2, message: "table \"t\" is defined twice")) { try parseToml("[t]\n[t]") }
+    #expect(throws: TomlError(line: 1, message: "unexpected text after value")) { try parseToml("a = 1 2") }
+  }
+}
+
+@Suite("Config")
+struct ConfigTests {
+  @Test("an empty file gives the defaults")
+  func defaults() throws {
+    let config = try parseConfig("")
+    #expect(config.settings == FrameSettings(gap: 8, headerHeight: 24))
+    #expect(config.layout == (try parseLayout(defaultLayoutSource)))
+    #expect(config.workspacesPerDisplay == 3)
+    #expect(config.workspaces.isEmpty)
+    #expect(config.managedApps == nil)
+    #expect(config.keymap.count == 50)
+  }
+
+  @Test("reads the PLAN.md sketch with workspaces, rules, and keys")
+  func sketch() throws {
+    let config = try parseConfig(
+      """
+      gap = 4
+      header-height = 20.5
+      managed-apps = ["dev.zed.Zed"]
+
+      [keys]
+      "ctrl+alt+tab" = "none"
+
+      [[workspace]]
+      name = "dev"
+      layout = "h(0.6, cell:code, v(0.5, cell:web, cell:chat))"
+
+      [[workspace]]
+      name = "mail"
+      display = 2
+
+      [[rule]]
+      app = "dev.zed.Zed"
+      workspace = "dev"
+      cell = "code"
+
+      [[rule]]
+      app = "com.tinyspeck.slackmacgap"
+      cell = "chat"
+
+      [[rule]]
+      app = "com.apple.systempreferences"
+      float = true
+      """)
+    #expect(config.settings == FrameSettings(gap: 4, headerHeight: 20.5))
+    #expect(config.managedApps == ["dev.zed.Zed"])
+    #expect(config.keymap.count == 49)
+    #expect(config.workspaces.map(\.name) == ["dev", "mail"])
+    #expect(config.workspaces[0].display == .main)
+    #expect(config.workspaces[1].display == .position(2))
+    #expect(config.workspaces[1].layout == config.layout)
+    #expect(
+      config.rules.map(\.target) == [
+        .cell(workspace: "dev", cell: "code"), .cell(workspace: nil, cell: "chat"), .float,
+      ])
+  }
+
+  @Test("rejects bad values with the table and key in the message")
+  func invalid() {
+    let cases: [(String, String)] = [
+      ("gap = \"8\"", "gridlock.toml: \"gap\" must be a number"),
+      ("gap = 500", "gridlock.toml: \"gap\" must be from 0 to 200"),
+      ("mod = \"alt\"", "gridlock.toml: unknown key \"mod\""),
+      ("layout = \"h(cell:a)\"", "gridlock.toml: layout: a split needs at least 2 children (at character 0)"),
+      ("[[workspace]]\nname = \"a\"\n[[workspace]]\nname = \"a\"", "workspace 2: name \"a\" is used twice"),
+      (
+        "[[workspace]]\nname = \"a\"\ndisplay = 0",
+        "workspace 1: \"display\" must be \"main\" or a display position from 1 (left to right)"
+      ),
+      ("[[rule]]\napp = \"x\"", "rule 1: needs a cell, or float = true"),
+      ("[[rule]]\napp = \"x\"\ncell = \"nope\"", "rule 1: cell \"nope\" does not exist"),
+      (
+        "[[rule]]\napp = \"x\"\nfloat = true\ncell = \"main\"",
+        "rule 1: a float rule takes no cell or workspace"
+      ),
+      (
+        "[[workspace]]\nname = \"a\"\n[[rule]]\napp = \"x\"\nworkspace = \"b\"\ncell = \"main\"",
+        "rule 1: workspace \"b\" does not exist"
+      ),
+      (
+        "[[rule]]\napp = \"x\"\ntitle = \"(\"\ncell = \"main\"",
+        "rule 1: title \"(\" is not a valid regular expression"
+      ),
+      ("[[rule]]\napp = \"x\"\ncell = \"main\"\nwhen = 1", "rule 1: unknown key \"when\""),
+      ("[keys]\n\"ctrl+alt+x\" = \"fly\"", "keys: invalidCommand(chord: \"ctrl+alt+x\", command: \"fly\")"),
+      ("a = ", "line 1: expected a value"),
+    ]
+    for (text, message) in cases {
+      #expect(throws: ConfigError(message: message), "\(text)") { try parseConfig(text) }
+    }
+  }
+}
+
+@Suite("Workspace plan")
+struct WorkspacePlanTests {
+  let left = Display(id: "L", frame: CGRect(x: -100, y: 0, width: 100, height: 100))
+  let main = Display(id: "M", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+
+  @Test("generated workspaces are numbered across displays")
+  func generated() throws {
+    let config = try parseConfig("workspaces-per-display = 2")
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:])
+    #expect(plan.workspaces.map(\.name) == ["1", "2", "3", "4"])
+    #expect(plan.workspaces.map(\.display) == ["M", "M", "L", "L"])
+    #expect(addedWorkspaces(config, displays: [left], startingAt: 5).map(\.name) == ["5", "6"])
+  }
+
+  @Test("configured workspaces go to their display position, else to the main display")
+  func positions() throws {
+    let config = try parseConfig(
+      "[[workspace]]\nname = \"a\"\ndisplay = 1\n[[workspace]]\nname = \"b\"\n[[workspace]]\nname = \"c\"\ndisplay = 3"
+    )
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:])
+    #expect(plan.workspaces.map(\.display) == ["L", "M", "M"])
+    #expect(addedWorkspaces(config, displays: [left], startingAt: 4).isEmpty)
+  }
+
+  @Test("a saved edit wins while its base matches, and is dropped when the TOML layout changed")
+  func overrides() throws {
+    let config = try parseConfig("")
+    let split = "h(0.6, h(0.5, cell:main, cell:main-2), cell:side)"
+    let current = StoredLayout(base: config.layout.dsl, layout: split)
+    let stale = StoredLayout(base: "h(0.5, cell:main, cell:side)", layout: split)
+    let plan = planWorkspaces(config, displays: [main], overrides: ["1": current, "2": stale])
+    #expect(plan.workspaces[0].layout == (try parseLayout(split)))
+    #expect(plan.workspaces[1].layout == config.layout)
+    #expect(plan.droppedOverrides == ["2"])
+  }
+
+  @Test("overrides list only edited workspaces, and the DSL reads back to the same tree")
+  func savedEdits() throws {
+    let config = try parseConfig("")
+    var state = State(
+      settings: config.settings, displays: [main],
+      workspaces: planWorkspaces(config, displays: [main], overrides: [:]).workspaces, rules: [])
+    #expect(layoutOverrides(of: state, config: config).isEmpty)
+    state = reduce(state, .split(.vertical)).0
+    let overrides = layoutOverrides(of: state, config: config)
+    #expect(Array(overrides.keys) == ["1"])
+    #expect(try parseLayout(overrides["1"]!.layout) == state.workspaces[0].layout)
+    #expect(overrides["1"]!.base == "h(0.6, cell:main, cell:side)")
+  }
+}
+
+@Suite("Restore hints")
+struct RestoreHintTests {
+  func hint(_ window: WindowID, title: String, order: Int, pid: Int32 = 10, bundleID: String = "app")
+    -> RestoreHint
+  {
+    RestoreHint(
+      window: window, pid: pid, processStart: 100, bundleID: bundleID, title: title, order: order,
+      cell: CellRef(workspace: "1", cell: "c\(window)"))
+  }
+
+  func live(
+    _ id: WindowID, title: String, order: Int, pid: Int32 = 10, start: Double? = 100, bundleID: String = "app"
+  )
+    -> WindowIdentity
+  {
+    WindowIdentity(id: id, pid: pid, processStart: start, bundleID: bundleID, title: title, order: order)
+  }
+
+  @Test("an exact ID match needs the same session, process, bundle ID, and title")
+  func exact() {
+    let hints = [hint(1, title: "Doc", order: 0), hint(2, title: "Doc", order: 1)]
+    #expect(matchHint(live(2, title: "Doc", order: 1), in: hints, isSameSession: true) == 1)
+    // Stale records: another boot, a restarted process, a reused pid, another app.
+    #expect(matchHint(live(2, title: "Doc", order: 5), in: hints, isSameSession: false) == nil)
+    #expect(matchHint(live(2, title: "Doc", order: 5, start: 200), in: hints, isSameSession: true) == nil)
+    #expect(matchHint(live(2, title: "Doc", order: 5, pid: 11), in: hints, isSameSession: true) == nil)
+    #expect(
+      matchHint(live(2, title: "Doc", order: 1, bundleID: "other"), in: hints, isSameSession: true) == nil)
+  }
+
+  @Test("a unique title matches after an app relaunch, even with another ID")
+  func title() {
+    let hints = [hint(1, title: "A", order: 0), hint(2, title: "B", order: 1)]
+    #expect(
+      matchHint(live(9, title: "B", order: 0, pid: 20, start: 300), in: hints, isSameSession: false) == 1)
+  }
+
+  @Test("duplicate titles fall back to the creation order, and a tie places nothing")
+  func duplicates() {
+    let hints = [hint(1, title: "Untitled", order: 0), hint(2, title: "Untitled", order: 1)]
+    #expect(matchHint(live(8, title: "Untitled", order: 1, start: 300), in: hints, isSameSession: true) == 1)
+    #expect(
+      matchHint(live(8, title: "Untitled", order: 4, start: 300), in: hints, isSameSession: true) == nil)
+  }
+
+  @Test("a changed title matches by creation order among all hints of the app")
+  func changedTitle() {
+    let hints = [hint(1, title: "Old", order: 0), hint(2, title: "Other", order: 1)]
+    #expect(matchHint(live(5, title: "New", order: 0, start: 300), in: hints, isSameSession: true) == 0)
+    #expect(
+      matchHint(live(5, title: "New", order: 0, bundleID: "none"), in: hints, isSameSession: true) == nil)
+  }
+
+  @Test("state.json from M5 decodes with empty M6 keys")
+  func oldFile() throws {
+    let data = Data(#"{"session": 12.5, "hidden": []}"#.utf8)
+    let file = try JSONDecoder().decode(StateFile.self, from: data)
+    #expect(file == StateFile(session: 12.5))
+    var full = StateFile(session: 1)
+    full.hints = [hint(1, title: "A", order: 0)]
+    full.layoutOverrides = ["1": StoredLayout(base: "a", layout: "b")]
+    full.activeWorkspaces = ["2", "1"]
+    #expect(try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(full)) == full)
+  }
+}

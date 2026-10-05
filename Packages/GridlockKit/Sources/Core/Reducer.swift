@@ -47,6 +47,12 @@ public enum Event: Sendable, Hashable {
   /// Workspaces of a disconnected display move to the primary display (the first in the list) and
   /// return home when it reconnects.
   case displaysChanged([Display], added: [Workspace])
+  /// Floats the focused window, or puts a floating focused window back as a tab of the focused cell.
+  case toggleFloat
+  /// The config changed (hot reload). `workspaces` replace the current ones and come with empty
+  /// cells. Windows keep their cell when the workspace and cell still exist. Otherwise they move as
+  /// tabs to the first cell of the same workspace, or to the first workspace of the same display.
+  case reconfigure(FrameSettings, workspaces: [Workspace], rules: [Rule])
 }
 
 /// A side effect for the engine to apply through AX and the overlay.
@@ -119,6 +125,10 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.moveToDisplay(offset)
   case .displaysChanged(let displays, let added):
     next.displaysChanged(displays, added: added)
+  case .toggleFloat:
+    raises = next.toggleFloat()
+  case .reconfigure(let settings, let workspaces, let rules):
+    next.reconfigure(settings, workspaces: workspaces, rules: rules)
   }
 
   return (next, diff(scene(of: state), scene(of: next)) + raises.map(Effect.raise))
@@ -155,9 +165,17 @@ extension State {
 
   fileprivate mutating func removeWindow(_ window: WindowID) -> [WindowID] {
     guard let ref = cell(of: window), let before = contents(of: ref) else {
+      floating.remove(window)
+      if focusedWindow == window {
+        focusedWindow = nil
+      }
       return []
     }
     update(ref) { $0.remove(window) }
+    floating.remove(window)
+    if focusedWindow == window {
+      focusedWindow = nil
+    }
     guard before.active == window, isActive(ref.workspace), let active = contents(of: ref)?.active else {
       return []
     }
@@ -167,6 +185,7 @@ extension State {
   /// The OS already raised the window, so this returns no raises. A window of a hidden workspace
   /// (focused with cmd-tab, for example) shows its workspace.
   fileprivate mutating func focusWindow(_ window: WindowID) {
+    focusedWindow = window
     guard let ref = cell(of: window), let index = workspaceIndex(ref.workspace) else {
       return
     }
@@ -298,7 +317,8 @@ extension State {
 
   /// Raises the active window of every cell of the workspace, the entry cell last.
   fileprivate mutating func activateWorkspace(_ name: String) -> [WindowID] {
-    guard let index = workspaceIndex(name), displays[workspaces[index].display] != nil,
+    guard let name = resolveWorkspace(name), let index = workspaceIndex(name),
+      displays[workspaces[index].display] != nil,
       let entry = entryCell(of: name)
     else {
       return []
@@ -311,7 +331,8 @@ extension State {
 
   /// The tab that takes the place of the sent window comes to the front.
   fileprivate mutating func moveToWorkspace(_ name: String) -> [WindowID] {
-    guard let source = focus, source.workspace != name, let window = contents(of: source)?.active,
+    guard let name = resolveWorkspace(name), let source = focus, source.workspace != name,
+      let window = contents(of: source)?.active,
       let target = entryCell(of: name)
     else {
       return []
@@ -338,8 +359,7 @@ extension State {
     return assign(window, to: target)
   }
 
-  /// Keeps each display's active workspace when it is still there. Otherwise a display shows a
-  /// workspace whose home it is, else its first workspace.
+  /// Workspaces follow their home display, else the primary display.
   fileprivate mutating func displaysChanged(_ connected: [Display], added: [Workspace]) {
     guard let primary = connected.first else {
       return
@@ -351,20 +371,89 @@ extension State {
       let home = workspaces[index].home
       workspaces[index].display = displays[home] == nil ? primary.id : home
     }
-    let previous = activeWorkspaces
-    activeWorkspaces = [:]
-    for display in connected {
-      let candidates = workspaces.filter { $0.display == display.id }
-      let kept = previous[display.id].flatMap { name in candidates.first { $0.name == name } }
-      let chosen = kept ?? candidates.first { $0.home == display.id } ?? candidates.first
-      activeWorkspaces[display.id] = chosen?.name
+    chooseActiveWorkspaces(primary: primary.id)
+  }
+
+  /// The focused window floats: it leaves its cell and keeps its frame. A floating focused window
+  /// becomes the last tab of the focused cell.
+  fileprivate mutating func toggleFloat() -> [WindowID] {
+    if let window = focusedWindow, floating.contains(window) {
+      guard let target = focus, isActive(target.workspace) else {
+        return []
+      }
+      floating.remove(window)
+      collapse(target.workspace)
+      update(target) { $0.append(window) }
+      return [window]
     }
-    if let current = focus, !isActive(current.workspace) {
-      focus = activeWorkspaces[primary.id].flatMap(entryCell)
+    guard
+      let window = focusedWindow.flatMap({ cell(of: $0) == nil ? nil : $0 })
+        ?? focus.flatMap(contents)?.active,
+      let source = cell(of: window)
+    else {
+      return []
+    }
+    collapse(source.workspace)
+    update(source) { $0.remove(window) }
+    floating.insert(window)
+    focusedWindow = window
+    return []
+  }
+
+  /// Gridlock never drops a window: each one lands in a cell of the new workspaces.
+  fileprivate mutating func reconfigure(
+    _ settings: FrameSettings, workspaces fresh: [Workspace], rules: [Rule]
+  ) {
+    guard let first = fresh.first, !first.layout.cellIDs.isEmpty else {
+      return
+    }
+    let old = workspaces
+    let previousFocus = focus
+    self.settings = settings
+    self.rules = rules
+    workspaces = fresh
+    for workspace in old {
+      let sameName = workspaceIndex(workspace.name)
+      let index = sameName ?? workspaces.firstIndex { $0.display == workspace.display } ?? 0
+      let layout = workspaces[index].layout
+      if sameName != nil {
+        workspaces[index].lastFocus = workspace.lastFocus.flatMap { layout.name(of: $0) == nil ? nil : $0 }
+        workspaces[index].expansion = workspace.expansion.flatMap {
+          layout.name(of: $0.cell) == nil ? nil : $0
+        }
+      }
+      for id in workspace.layout.cellIDs {
+        guard let contents = workspace.cells[id], !contents.windows.isEmpty else {
+          continue
+        }
+        let cell = sameName != nil && layout.name(of: id) != nil ? id : layout.cellIDs[0]
+        update(CellRef(workspace: workspaces[index].name, cell: cell)) { $0.merge(contents) }
+      }
+    }
+    chooseActiveWorkspaces(primary: orderedDisplays.first?.id)
+    if let previousFocus, isActive(previousFocus.workspace) {
+      focus = existing(previousFocus) ?? entryCell(of: previousFocus.workspace)
     }
   }
 
   // MARK: Helpers
+
+  /// Keeps each display's active workspace when it is still there. Otherwise a display shows a
+  /// workspace whose home it is, else its first workspace. Focus moves to `primary` when its
+  /// workspace is no longer visible.
+  private mutating func chooseActiveWorkspaces(primary: DisplayID?) {
+    let previous = activeWorkspaces
+    activeWorkspaces = [:]
+    for display in displays.keys {
+      let candidates = workspaces.filter { $0.display == display }
+      let kept = previous[display].flatMap { name in candidates.first { $0.name == name } }
+      let chosen = kept ?? candidates.first { $0.home == display } ?? candidates.first
+      activeWorkspaces[display] = chosen?.name
+    }
+    if focus.map({ !isActive($0.workspace) || contents(of: $0) == nil }) ?? true {
+      focus = primary.flatMap { activeWorkspaces[$0] }.flatMap(entryCell)
+    }
+  }
 
   /// The neighbour of the focused cell in the same workspace.
   private func neighbour(_ direction: Direction) -> CellRef? {

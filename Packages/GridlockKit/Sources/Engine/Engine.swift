@@ -32,6 +32,9 @@ public final class Engine {
   public var onHide: (([HideRecord]) -> Void)?
   /// The windows that Gridlock hid and has not brought back yet.
   public private(set) var hideRecords: [WindowID: HideRecord] = [:]
+  /// Picks the cell of a window that appears, before rules apply (M6 restore hints). The second
+  /// argument is the window's creation order: the rank of its ID among the app's managed windows.
+  public var restoreHint: ((WindowSnapshot, Int) -> CellRef?)?
   /// `false` after `restoreAll`. The engine then ignores all input.
   public private(set) var isManaging = true
   private let backend: WindowBackend
@@ -82,6 +85,10 @@ public final class Engine {
     let (next, effects) = reduce(state, event)
     state = next
     apply(effects)
+    for id in state.floating where placements[id] != nil {
+      placements[id] = nil
+      overflows[id] = nil
+    }
     if event.isCommand, let window = state.focus.flatMap(state.contents)?.active {
       backend.focus(window)
     }
@@ -193,15 +200,24 @@ public final class Engine {
     }
     // Owner and info come first: a rule for a hidden workspace parks the window at once, and the
     // hide record needs both.
+    let order = owners.filter { $0.value == snapshot.pid && $0.key < id }.count
     infos[id] = snapshot.info
     owners[id] = snapshot.pid
-    send(.windowAppeared(snapshot.info))
+    send(.windowAppeared(snapshot.info, restoreHint: restoreHint?(snapshot, order)))
     if state.cell(of: id) == nil {
       infos[id] = nil
       owners[id] = nil
     } else {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
     }
+  }
+
+  /// The owner process and the current info of a managed window, for restore hints.
+  public func managedWindow(_ id: WindowID) -> (pid: Int32, info: WindowInfo)? {
+    guard let pid = owners[id], let info = infos[id] else {
+      return nil
+    }
+    return (pid, info)
   }
 
   /// Marks the cell of the focused window. An unknown window is first handled as a new window.
@@ -550,7 +566,10 @@ extension Event {
   /// `true` for user commands. After a command, the focused cell's active window takes focus.
   fileprivate var isCommand: Bool {
     switch self {
-    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged:
+    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged, .reconfigure:
+      false
+    // A floated window keeps focus. A window put back is the active tab and has focus already.
+    case .toggleFloat:
       false
     case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
       .expand, .activateWorkspace, .moveToWorkspace, .moveToDisplay:

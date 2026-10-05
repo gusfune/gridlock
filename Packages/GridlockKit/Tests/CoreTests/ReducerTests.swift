@@ -503,3 +503,82 @@ struct DisplayTests {
     #expect(more.activeWorkspaces["right"] == "d")
   }
 }
+
+@Suite("reduce: float and reload")
+struct ReloadTests {
+  @Test("float toggle takes the focused window out of its cell and puts it back")
+  func float() throws {
+    var (state, effects) = run(try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2))])
+    (state, effects) = run(state, [.windowFocused(1), .toggleFloat])
+    #expect(state.floating == [1])
+    #expect(state.cell(of: 1) == nil)
+    // Every tab of a cell already has the cell frame, and the floated window keeps its frame.
+    #expect(effects.isEmpty, "\(effects)")
+    (state, effects) = reduce(state, .focus(chat))
+    (state, effects) = reduce(state, .toggleFloat)
+    #expect(state.floating.isEmpty)
+    #expect(state.cell(of: 1) == chat)
+    #expect(effects == [.setFrame(1, chatWindow), .raise(1)])
+    (state, _) = reduce(state, .windowGone(1))
+    #expect(state.focusedWindow == nil)
+  }
+
+  @Test("a closed floating window leaves the floating set")
+  func floatGone() throws {
+    let (state, _) = run(
+      try makeState(), [.windowAppeared(window(1)), .windowFocused(1), .toggleFloat, .windowGone(1)])
+    #expect(state.floating.isEmpty)
+  }
+
+  @Test("workspace commands take a position when no workspace has that name")
+  func workspacePosition() throws {
+    let (state, _) = reduce(try makeState(), .activateWorkspace("2"))
+    #expect(state.activeWorkspaces["main"] == "mail")
+    #expect(reduce(state, .activateWorkspace("9")).0.activeWorkspaces["main"] == "mail")
+  }
+
+  @Test("reload keeps cells that still exist and moves the rest, never dropping a window")
+  func reconfigure() throws {
+    var (state, _) = run(
+      try makeState(),
+      [
+        .windowAppeared(window(1)), .windowAppeared(window(2, app: "com.tinyspeck.slackmacgap")),
+        .windowAppeared(window(3, app: "com.apple.mail")), .focus(chat),
+      ])
+    let workspaces = [
+      Workspace(name: "dev", display: "main", layout: try parseLayout("v(cell:code, cell:notes)")),
+      Workspace(name: "web", display: "main", layout: try parseLayout("cell:page")),
+    ]
+    let effects: [Effect]
+    (state, effects) = reduce(
+      state, .reconfigure(FrameSettings(gap: 0, headerHeight: 24), workspaces: workspaces, rules: []))
+    // `chat` is gone, so its window joins `code` as a tab; `mail` is gone, so its window goes to
+    // the first workspace of its display.
+    #expect(state.contents(of: code)?.windows == [1, 2, 3])
+    #expect(state.contents(of: code)?.active == 1)
+    #expect(state.activeWorkspaces["main"] == "dev")
+    #expect(state.focus == code)
+    #expect(state.rules.isEmpty)
+    #expect(effects.contains(.setFrame(1, CGRect(x: 0, y: 24, width: 1000, height: 276))))
+    #expect(effects.contains(.hideHeader(chat)))
+  }
+
+  @Test("reload keeps the active workspace, the expansion, and the last focus when they still exist")
+  func reconfigureKeeps() throws {
+    var (state, _) = run(try makeState(), [.activateWorkspace("mail"), .expand(.zoom)])
+    let same = try makeState().workspaces
+    (state, _) = reduce(state, .reconfigure(state.settings, workspaces: same, rules: state.rules))
+    #expect(state.activeWorkspaces["main"] == "mail")
+    #expect(state.focus == inbox)
+    #expect(state.workspaces[1].expansion == Expansion(cell: "inbox", mode: .zoom))
+  }
+
+  @Test("the layout DSL reads back to the same tree")
+  func dsl() throws {
+    let layout = try parseLayout("h(0.6, cell:code, v(cell:web, cell:chat, cell:x-2))")
+    #expect(
+      layout.dsl
+        == "h(0.6, cell:code, v(0.3333333333333333, 0.3333333333333333, cell:web, cell:chat, cell:x-2))")
+    #expect(try parseLayout(layout.dsl).dsl == layout.dsl)
+  }
+}

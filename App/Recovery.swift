@@ -1,70 +1,140 @@
-// AI-generated (Claude, Gridlock M5): hide records in state.json and startup recovery
-// (PLAN.md "Restore and recovery").
+// AI-generated (Claude, Gridlock M5, M6): state.json and startup recovery
+// (PLAN.md "State ownership" and "Restore and recovery").
 import AppKit
 import GridlockAX
+import GridlockConfig
 import GridlockCore
 import GridlockEngine
 
-/// A hide record with the identity checks that make its window ID safe to trust later.
-struct StoredHide: Codable, Equatable {
-  let record: HideRecord
-  /// Start time of the owner process. A different value means the pid was reused.
-  let processStart: Double
+/// A managed window with its cell, as `StateStore.save` stores it.
+struct ManagedWindow {
+  let id: WindowID
+  let pid: Int32
+  let info: WindowInfo
+  let cell: CellRef
 }
 
-/// The `state.json` content that M5 owns. M6 adds layouts and restore hints.
-private struct StoredState: Codable {
-  /// `kern.boottime`. Window IDs from another boot mean nothing.
-  var session: Double
-  var hidden: [StoredHide]
-}
-
-/// Reads and writes the hide records in `~/Library/Application Support/Gridlock/state.json`.
+/// Reads and writes `~/Library/Application Support/Gridlock/state.json` (PLAN.md "State ownership").
+///
+/// Every setter writes the file atomically when its content changed.
 @MainActor
-final class HideStore {
+final class StateStore {
+  /// Unmatched hints from earlier runs stay in the file, up to this count, so a window that opens
+  /// later still finds its cell.
+  private static let maxPendingHints = 100
+
   let url = FileManager.default.homeDirectoryForCurrentUser
     .appending(path: "Library/Application Support/Gridlock/state.json")
+  /// `true` when the file at launch was written in this boot.
+  let isSameSession: Bool
+  /// The hide records from the file at launch, for startup recovery. Empty after another boot.
+  let launchHides: [StoredHide]
+  /// The file content at launch.
+  let launch: StateFile
   /// Minimized windows from before a restart that the user has not restored yet. They stay in the
   /// file next to the engine's records.
   var leftovers: [StoredHide] = [] {
     didSet { write() }
   }
+  private var file: StateFile
   private var current: [StoredHide] = []
+  private var pendingHints: [RestoreHint]
+  private var liveHints: [RestoreHint] = []
+  private var processStarts: [Int32: Double] = [:]
 
-  /// Writes the engine's records atomically. The engine calls this before every hide (write-ahead).
-  func save(_ records: [HideRecord]) {
+  init() {
+    let session = bootTime()
+    var loaded = StateFile(session: session)
+    if let data = try? Data(contentsOf: url) {
+      do {
+        loaded = try JSONDecoder().decode(StateFile.self, from: data)
+      } catch {
+        gridlockLog("state: unreadable \(url.path), ignored: \(error)")
+      }
+    }
+    isSameSession = loaded.session == session
+    if !isSameSession, !loaded.hidden.isEmpty {
+      gridlockLog("state: \(loaded.hidden.count) hide record(s) from an earlier boot, ignored")
+    }
+    launch = loaded
+    launchHides = isSameSession ? loaded.hidden : []
+    pendingHints = loaded.hints
+    file = loaded
+    file.session = session
+  }
+
+  /// Saves the engine's hide records. The engine calls this before every hide (write-ahead).
+  func saveHides(_ records: [HideRecord]) {
     current = records.compactMap { record in
-      processStartTime(pid: record.pid).map { StoredHide(record: record, processStart: $0) }
+      processStart(of: record.pid).map { StoredHide(record: record, processStart: $0) }
     }
     write()
   }
 
+  /// Saves the layout edits, the cells of the managed windows, and the visible workspaces.
+  ///
+  /// The hint of a window that left because its app quit moves to the pending hints, so the window
+  /// returns to its cell when the app opens it again.
+  func save(overrides: [String: StoredLayout], windows: [ManagedWindow], active: [String]) {
+    file.layoutOverrides = overrides
+    file.activeWorkspaces = active
+    let next = windows.compactMap { window -> RestoreHint? in
+      guard let start = processStart(of: window.pid) else {
+        return nil
+      }
+      let order = windows.filter { $0.pid == window.pid && $0.id < window.id }.count
+      return RestoreHint(
+        window: window.id, pid: window.pid, processStart: start, bundleID: window.info.bundleID,
+        title: window.info.title, order: order, cell: window.cell)
+    }
+    let liveIDs = Set(next.map(\.window))
+    let quit = liveHints.filter {
+      !liveIDs.contains($0.window) && processStartTime(pid: $0.pid) != $0.processStart
+    }
+    pendingHints = quit + pendingHints
+    liveHints = next
+    write()
+  }
+
+  /// The cell for a window that appears, from the hints of earlier runs. A matched hint is used up.
+  func takeHint(for snapshot: WindowSnapshot, order: Int) -> CellRef? {
+    let identity = WindowIdentity(
+      id: snapshot.info.id, pid: snapshot.pid, processStart: processStart(of: snapshot.pid),
+      bundleID: snapshot.info.bundleID, title: snapshot.info.title, order: order)
+    guard let index = matchHint(identity, in: pendingHints, isSameSession: isSameSession) else {
+      return nil
+    }
+    let hint = pendingHints.remove(at: index)
+    gridlockLog(
+      "state: restore hint puts \(hint.bundleID) window \(snapshot.info.id) in \(hint.cell.workspace)/\(hint.cell.cell)"
+    )
+    return hint.cell
+  }
+
+  private func processStart(of pid: Int32) -> Double? {
+    if let start = processStarts[pid] {
+      return start
+    }
+    let start = processStartTime(pid: pid)
+    processStarts[pid] = start
+    return start
+  }
+
   private func write() {
-    let state = StoredState(session: bootTime(), hidden: leftovers + current)
+    var next = file
+    next.hidden = leftovers + current
+    next.hints = liveHints + pendingHints.suffix(Self.maxPendingHints)
+    guard next != file || !FileManager.default.fileExists(atPath: url.path) else {
+      return
+    }
+    file = next
     do {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try JSONEncoder().encode(state).write(to: url, options: .atomic)
+      try JSONEncoder().encode(next).write(to: url, options: .atomic)
     } catch {
-      gridlockLog("recovery: cannot write \(url.path): \(error)")
+      gridlockLog("state: cannot write \(url.path): \(error)")
     }
-  }
-
-  /// The records from this boot. Records from an earlier boot are dropped, because their window
-  /// IDs and pids can belong to other windows now.
-  func load() -> [StoredHide] {
-    guard let data = try? Data(contentsOf: url) else {
-      return []
-    }
-    guard let state = try? JSONDecoder().decode(StoredState.self, from: data) else {
-      gridlockLog("recovery: unreadable \(url.path), ignored")
-      return []
-    }
-    guard state.session == bootTime() else {
-      gridlockLog("recovery: \(state.hidden.count) record(s) from an earlier boot, ignored")
-      return []
-    }
-    return state.hidden
   }
 }
 
@@ -138,24 +208,4 @@ func recover(
 private func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
   abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1
     && abs(a.height - b.height) <= 1
-}
-
-/// `kern.boottime` in seconds.
-private func bootTime() -> Double {
-  var time = timeval()
-  var size = MemoryLayout<timeval>.size
-  sysctlbyname("kern.boottime", &time, &size, nil, 0)
-  return Double(time.tv_sec) + Double(time.tv_usec) / 1_000_000
-}
-
-/// The start time of `pid` in seconds, or `nil` when the process is gone.
-private func processStartTime(pid: Int32) -> Double? {
-  var info = kinfo_proc()
-  var size = MemoryLayout<kinfo_proc>.stride
-  var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-  guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
-    return nil
-  }
-  let start = info.kp_proc.p_un.__p_starttime
-  return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
 }

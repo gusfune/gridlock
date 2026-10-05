@@ -100,7 +100,8 @@ public final class WindowTracker: NSObject {
         guard let self else {
           return
         }
-        for read in windows {
+        // Window IDs grow, so ID order is creation order, which restore hints match on.
+        for read in windows.sorted(by: { $0.id < $1.id }) {
           self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
         }
         if let focused, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {

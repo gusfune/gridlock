@@ -27,6 +27,18 @@ public indirect enum Layout: Sendable, Hashable {
     }
   }
 
+  /// The tree as layout DSL with every ratio written out. `parseLayout` reads it back to the same
+  /// tree, because each cell ID is equal to its name. `state.json` stores layouts in this form.
+  public var dsl: String {
+    switch self {
+    case .cell(_, let name):
+      return "cell:\(name)"
+    case .split(let axis, let ratios, let children):
+      let parts = ratios.dropLast().map { "\($0)" } + children.map(\.dsl)
+      return "\(axis == .horizontal ? "h" : "v")(\(parts.joined(separator: ", ")))"
+    }
+  }
+
   /// Returns the tree with the cell `id` replaced by `node`.
   func replacingCell(_ id: CellID, with node: Layout) -> Layout {
     switch self {

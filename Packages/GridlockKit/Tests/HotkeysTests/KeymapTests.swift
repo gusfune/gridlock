@@ -28,18 +28,20 @@ struct KeymapTests {
   func defaults() throws {
     let keymap = try parseKeymap(defaultKeymap)
     #expect(keymap.count == defaultKeymap.count)
-    #expect(keymap[try parseChord("ctrl+alt+left")] == .moveTab(.left))
-    #expect(keymap[try parseChord("ctrl+alt+return")] == .expand(.zoom))
-    #expect(keymap[try parseChord("ctrl+alt+shift+right")] == .focusCell(.right))
-    #expect(keymap[try parseChord("ctrl+alt+shift+cmd+up")] == .swap(.up))
-    #expect(keymap[try parseChord("ctrl+alt+shift+tab")] == .cycleTab(-1))
-    #expect(keymap[try parseChord("ctrl+alt+3")] == .jumpToTab(2))
-    #expect(keymap[try parseChord("ctrl+alt+\\")] == .split(.horizontal))
-    #expect(keymap[try parseChord("ctrl+alt+v")] == .expand(.vertical))
-    #expect(keymap[try parseChord("ctrl+alt+cmd+2")] == .activateWorkspace("2"))
-    #expect(keymap[try parseChord("ctrl+alt+shift+2")] == .moveToWorkspace("2"))
-    #expect(keymap[try parseChord("ctrl+alt+cmd+right")] == .moveToDisplay(1))
-    #expect(keymap[try parseChord("ctrl+alt+cmd+left")] == .moveToDisplay(-1))
+    #expect(keymap[try parseChord("ctrl+alt+left")] == .event(.moveTab(.left)))
+    #expect(keymap[try parseChord("ctrl+alt+return")] == .event(.expand(.zoom)))
+    #expect(keymap[try parseChord("ctrl+alt+shift+right")] == .event(.focusCell(.right)))
+    #expect(keymap[try parseChord("ctrl+alt+shift+cmd+up")] == .event(.swap(.up)))
+    #expect(keymap[try parseChord("ctrl+alt+shift+tab")] == .event(.cycleTab(-1)))
+    #expect(keymap[try parseChord("ctrl+alt+3")] == .event(.jumpToTab(2)))
+    #expect(keymap[try parseChord("ctrl+alt+\\")] == .event(.split(.horizontal)))
+    #expect(keymap[try parseChord("ctrl+alt+v")] == .event(.expand(.vertical)))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+2")] == .event(.activateWorkspace("2")))
+    #expect(keymap[try parseChord("ctrl+alt+shift+2")] == .event(.moveToWorkspace("2")))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+right")] == .event(.moveToDisplay(1)))
+    #expect(keymap[try parseChord("ctrl+alt+cmd+left")] == .event(.moveToDisplay(-1)))
+    #expect(keymap[try parseChord("ctrl+alt+space")] == .event(.toggleFloat))
+    #expect(keymap[try parseChord("ctrl+alt+shift+r")] == .reload)
   }
 
   @Test("the default keymap leaves Magnet chords with no Gridlock equivalent free")
@@ -59,8 +61,8 @@ struct KeymapTests {
     let keymap = try parseKeymap(
       defaultKeymap, overrides: ["ctrl+alt+tab": "none", "alt+e": "swap:left", "ctrl+cmd+z": "expand:zoom"])
     #expect(keymap[try parseChord("ctrl+alt+tab")] == nil)
-    #expect(keymap[try parseChord("alt+e")] == .swap(.left))
-    #expect(keymap[try parseChord("cmd+ctrl+z")] == .expand(.zoom))
+    #expect(keymap[try parseChord("alt+e")] == .event(.swap(.left)))
+    #expect(keymap[try parseChord("cmd+ctrl+z")] == .event(.expand(.zoom)))
   }
 
   @Test("reports a bad override and two names for the same chord")
@@ -78,12 +80,15 @@ struct KeymapTests {
 
   @Test("the command grammar covers every command and rejects the rest")
   func commands() {
-    #expect(parseCommand("move:left") == .moveTab(.left))
-    #expect(parseCommand("expand:v") == .expand(.vertical))
-    #expect(parseCommand("tab:next") == .cycleTab(1))
-    #expect(parseCommand("tab:9") == .jumpToTab(8))
+    #expect(parseCommand("move:left") == .event(.moveTab(.left)))
+    #expect(parseCommand("expand:v") == .event(.expand(.vertical)))
+    #expect(parseCommand("tab:next") == .event(.cycleTab(1)))
+    #expect(parseCommand("tab:9") == .event(.jumpToTab(8)))
     #expect(parseCommand("tab:0") == nil)
     #expect(parseCommand("focus:sideways") == nil)
     #expect(parseCommand("dump") == nil)
+    #expect(parseCommand("float:toggle") == .event(.toggleFloat))
+    #expect(parseCommand("config:reload") == .reload)
+    #expect(parseCommand("config:other") == nil)
   }
 }

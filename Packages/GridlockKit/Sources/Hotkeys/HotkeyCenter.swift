@@ -2,28 +2,29 @@
 import Carbon.HIToolbox
 import GridlockCore
 
-/// Registers system-wide hotkeys and sends their events.
+/// Registers system-wide hotkeys and sends their commands.
 ///
 /// Carbon hotkeys need no Accessibility or Input Monitoring grant, and the key event does not
 /// reach the frontmost app. Registration fails for a chord that another app already holds.
 @MainActor
 public final class HotkeyCenter {
   private var refs: [EventHotKeyRef] = []
-  private var events: [UInt32: Event] = [:]
+  private var commands: [UInt32: Command] = [:]
   private var handler: EventHandlerRef?
-  private let send: (Event) -> Void
+  private let send: (Command) -> Void
 
-  /// - Parameter send: Receives the event of each pressed hotkey, on the main thread.
-  public init(send: @escaping (Event) -> Void) {
+  /// - Parameter send: Receives the command of each pressed hotkey, on the main thread.
+  public init(send: @escaping (Command) -> Void) {
     self.send = send
   }
 
   /// Replaces all registrations with `keymap`. Returns the chords that could not be registered.
-  public func register(_ keymap: [KeyChord: Event]) -> [KeyChord] {
+  public func register(_ keymap: [KeyChord: Command]) -> [KeyChord] {
     unregisterAll()
     installHandler()
     var failed: [KeyChord] = []
-    for (index, (chord, event)) in keymap.sorted(by: { $0.key.description < $1.key.description }).enumerated()
+    for (index, (chord, command)) in keymap.sorted(by: { $0.key.description < $1.key.description })
+      .enumerated()
     {
       let id = UInt32(index + 1)
       var ref: EventHotKeyRef?
@@ -35,7 +36,7 @@ public final class HotkeyCenter {
         continue
       }
       refs.append(ref)
-      events[id] = event
+      commands[id] = command
     }
     return failed
   }
@@ -46,11 +47,11 @@ public final class HotkeyCenter {
       UnregisterEventHotKey(ref)
     }
     refs = []
-    events = [:]
+    commands = [:]
   }
 
   fileprivate func pressed(_ id: UInt32) {
-    events[id].map(send)
+    commands[id].map(send)
   }
 
   private func installHandler() {

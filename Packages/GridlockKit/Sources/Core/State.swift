@@ -28,7 +28,7 @@ public struct Display: Sendable, Hashable {
 }
 
 /// A cell address across workspaces.
-public struct CellRef: Sendable, Hashable, Comparable {
+public struct CellRef: Sendable, Hashable, Comparable, Codable {
   public let workspace: String
   public let cell: CellID
 
@@ -72,6 +72,17 @@ public struct CellContents: Sendable, Hashable {
     if let index = windows.firstIndex(of: old) {
       windows[index] = new
     }
+  }
+
+  /// Adds the tabs of `other` after the existing tabs. The active tab does not change. An empty cell
+  /// takes `other` as it is, with its active tab.
+  mutating func merge(_ other: CellContents) {
+    guard let current = active else {
+      self = other
+      return
+    }
+    windows += other.windows
+    activate(current)
   }
 
   /// Removes `window`. When it was active, the tab that takes its place becomes active.
@@ -162,6 +173,11 @@ public struct State: Sendable {
     }
   }
   public var rules: [Rule]
+  /// Managed windows that the user floated with `toggleFloat`. They are in no cell, and Gridlock
+  /// leaves their frames alone.
+  public internal(set) var floating: Set<WindowID> = []
+  /// The window the OS focused last, managed or floating.
+  public internal(set) var focusedWindow: WindowID?
 
   /// Activates the first workspace of each display and focuses the first cell of the first one.
   public init(settings: FrameSettings, displays: [Display], workspaces: [Workspace], rules: [Rule]) {
@@ -181,6 +197,15 @@ public struct State: Sendable {
 
   func workspaceIndex(_ name: String) -> Int? {
     workspaces.firstIndex { $0.name == name }
+  }
+
+  /// The workspace named `name`. A number with no workspace of that name picks the workspace at that
+  /// position (from 1), so `workspace:2` works with named workspaces too.
+  func resolveWorkspace(_ name: String) -> String? {
+    if workspaceIndex(name) != nil {
+      return name
+    }
+    return Int(name).flatMap { workspaces.indices.contains($0 - 1) ? workspaces[$0 - 1].name : nil }
   }
 
   func isActive(_ workspace: String) -> Bool {

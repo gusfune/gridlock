@@ -1,6 +1,6 @@
 # Gridlock — concept and build plan
 
-Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers. M5 done: workspaces, parking, display remap, and window recovery (82 unit tests, 15 end-to-end checks). M6–M7 not started.
+Status: plan agreed (Claude + Codex review, 4 rounds, cross-vendor). M0 done: 10 of 11 probes passed, 1 partial (native tabs, rest moved to M2). M1 done: `GridlockCore`. M2 done: `GridlockEngine`, the app wiring, 49 unit tests, and 7 end-to-end checks (`make integration`). M3 done: header overlay and global hotkeys. M4 done: mouse drops for windows, tabs, and headers. M5 done: workspaces, parking, display remap, and window recovery (82 unit tests, 15 end-to-end checks). M6 done: TOML config with hot reload, `state.json` layouts and restore hints, menu, and setup checks (104 unit tests, 18 end-to-end checks). M7 not started.
 
 ## Context
 
@@ -126,21 +126,27 @@ Key design points:
 Dependencies (check each against the library hygiene rules and use exact versions before adding):
 
 - `sindresorhus/KeyboardShortcuts` for recordable global hotkeys in settings. The alternative is raw Carbon `RegisterEventHotKey`, which costs about 150 lines and gives no recorder UI.
-- `LebJe/TOMLKit` for parsing the config file. The alternative is JSON with `Codable` and zero dependencies, but JSON is worse to edit by hand. Decide at M6.
+- TOML: decided at M6. `LebJe/TOMLKit` fails the hygiene rules (last release January 2024), so `GridlockConfig` has a small parser for the subset the config uses. Dotted keys, inline tables, multi-line strings, and dates are errors.
 - `Sparkle` is not needed for personal OSS. Updates come through `brew upgrade`.
 
 ## Config (sketch)
 
-`~/.config/gridlock/gridlock.toml`, hot reloaded on change:
+`~/.config/gridlock/gridlock.toml`, hot reloaded on change (a one-second poll). Without the file, the defaults apply. "Open config" in the menu writes a commented template when the file is missing.
 
 ```toml
-gap = 8
+gap = 8                          # 0 to 200
 header-height = 24
-mod = "alt"                      # alt = Super equivalent; cmd collides with app shortcuts
+layout = "h(0.6, cell:main, cell:side)"   # layout of generated workspaces
+workspaces-per-display = 3       # used when there are no [[workspace]] tables
+managed-apps = ["dev.zed.Zed"]   # omit for all regular apps; applies after a restart
+
+[keys]
+"ctrl+alt+tab" = "none"          # "none" removes a default binding
+"ctrl+cmd+z" = "expand:zoom"
 
 [[workspace]]
 name = "dev"
-display = "main"
+display = "main"                 # or 1, 2, ... from the left; a missing display falls back to main
 layout = "h(0.6, cell:code, v(0.5, cell:web, cell:chat))"
 
 [[rule]]
@@ -157,6 +163,8 @@ app = "com.apple.systempreferences"
 float = true
 ```
 
+Unknown keys are errors. A rule needs `float = true` or a `cell` that exists, and its `workspace` must be a `[[workspace]]` when the config has any. The defaults key `managedApps` (for manual tests) wins over `managed-apps`.
+
 A compact layout DSL keeps nested splits readable. A visual layout editor (FancyZones-style) comes after v1.
 
 ## State ownership
@@ -164,7 +172,7 @@ A compact layout DSL keeps nested splits readable. A visual layout editor (Fancy
 | Data | Owner | Notes |
 |---|---|---|
 | Base layout per workspace, rules, keys, gaps | `gridlock.toml` | Written by the user. Gridlock never writes this file. |
-| Layout edits (split, ratio drag) | `state.json` → `layoutOverrides[workspace]` | The full edited tree with stable cell IDs, plus the hash of the TOML base layout it came from. |
+| Layout edits (split, ratio drag) | `state.json` → `layoutOverrides[workspace]` | The full edited tree as DSL, plus the TOML base layout as DSL (in place of a hash). Cell IDs equal their names, so the DSL round trip is lossless. |
 | Manual window assignments | memory, plus restore hints in `state.json` | See "Window identity". |
 | Hide records (parked or minimized) | `state.json` → `hidden[]` | Written before hiding. Used by unhide, restore, and startup reconciliation. |
 | Session marker | `state.json` → `session` | Boot time (`kern.boottime`) and the login session ID. Used to validate window IDs. |
@@ -213,7 +221,7 @@ The defaults follow Magnet's `ctrl+alt` shortcuts. Magnet actions with a Gridloc
 | Move active tab to next / previous display | `ctrl+alt+cmd+→` / `ctrl+alt+cmd+←` | next / previous display |
 | Show workspace N | `ctrl+alt+cmd+1..9` | none |
 | Send active tab to workspace N | `ctrl+alt+shift+1..9` | none |
-| Float toggle, reload | M6 | |
+| Float toggle / reload config | `ctrl+alt+space` / `ctrl+alt+shift+r` | none |
 
 Magnet and Gridlock cannot share these chords. Carbon does not report a chord that another app holds, so both apps act: Magnet moves the window to a half, and Gridlock snaps it back (at most 3 times per placement). Turn off Magnet's keyboard shortcuts, or quit Magnet, while Gridlock runs. Gridlock logs a warning when Magnet is running.
 
@@ -283,7 +291,7 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 
 ## Next steps (resume here)
 
-Current state: M5 is done (see "M5 result" at the end). Next is M6: TOML config with hot reload, `state.json` layouts and restore hints, menu-bar UI, and onboarding checks. The M1 notes below are history.
+Current state: M6 is done (see "M6 result" at the end). Next is M7. The M1 notes below are history.
 
 Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the real app (M2). The M0 probes are removed. The section "M0 spike: how to run and results" describes the old spike commands and log path; use the M2 commands below.
 
@@ -313,7 +321,7 @@ M1 result (done): `Packages/GridlockKit/Sources/Core`, product `GridlockCore`. D
 - `split` replaces the focused cell with a 50/50 split. The new cell ID is `<cell>-<n>`. Focus follows the moved tab. Every command except `expand` collapses an expanded cell first.
 - Not in Core yet: an OS focus-changed event, tab select and next/previous, float toggle, and workspace switching. M2 and M3 add them as reducer events.
 
-Open decisions for later milestones: TOML (`TOMLKit`) versus JSON config (decide at M6), and a GitHub remote and CI (M7).
+Open decisions for later milestones: a GitHub remote and CI (M7).
 
 M2 result (done): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine`, plus `AppExecutor` in `GridlockAX`. Decisions that M3 must know:
 
@@ -325,7 +333,7 @@ M2 result (done): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine
 - Space sentinels are keyed by display UUID. A display that shows another desktop is suspended; on resume, the engine reads every placed window and snaps back the ones that moved.
 - Header effects are ignored until M3. Display changes are logged only; M5 remaps them.
 
-Config stopgap until M6: each display gets one workspace with the layout from `defaults write dev.gridlock.Gridlock layout '<dsl>'` (default `h(0.6, cell:main, cell:side)`). Rules come from `defaults write dev.gridlock.Gridlock rules -array 'bundle.id=cell' 'bundle.id=float'`.
+Config stopgap until M6 (removed in M6, except `managedApps`): each display gets one workspace with the layout from `defaults write dev.gridlock.Gridlock layout '<dsl>'` (default `h(0.6, cell:main, cell:side)`). Rules come from `defaults write dev.gridlock.Gridlock rules -array 'bundle.id=cell' 'bundle.id=float'`.
 
 Commands: `swift scripts/probe.swift <command>` posts `dev.gridlock.command`. Commands are `dump`, `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, and `expand:<h|v|zoom>`, where `<dir>` is `left`, `right`, `up`, or `down`. The log is `~/Library/Logs/Gridlock/gridlock.log`.
 
@@ -377,3 +385,14 @@ M5 result (workspaces and multi-display, M5 done):
 - Fix found by the end-to-end run: calling `NSApp.terminate` from the SIGTERM main-queue block deadlocked the quit, because the nested run loop of `.terminateLater` cannot drain the main queue from inside a main-queue block. The handler now goes through `RunLoop.main.perform`.
 - End-to-end: five new checks (workspace switch, send to workspace, quit restore, `kill -9` then startup recovery, restore all). All pass; the hotkeys check still fails while Magnet runs, by design.
 - Not done: `wasMinimizedByUser` (a window the user minimizes stays an unmanaged minimized window, it is not tracked as an inactive tab). Display hotplug is covered by unit tests only, because the fixture cannot unplug a display. The active workspace per display is not kept across restarts (M6 `state.json`).
+
+M6 result (config and persistence, M6 done):
+
+- New module `GridlockConfig` (`Sources/Config`): the TOML subset parser, `parseConfig` with validation (the message names the table and key), `planWorkspaces` (generated or configured workspaces, saved layout edits), the `state.json` model, and `matchHint`.
+- Core: new events `toggleFloat` and `reconfigure(settings, workspaces:, rules:)`. Reconfigure keeps every window: an old cell merges into the same cell, else into the first cell of its workspace, else into the first workspace of its display. It keeps the active workspaces, expansions, and focus that still exist. Workspace commands take a position (`workspace:2`) when no workspace has that name. `Layout.dsl` writes a layout back as DSL.
+- Engine: `restoreHint` is asked for each new window with its creation order (the rank of its ID among the app's managed windows). Floating windows get no placements and no snap-back. The tracker scans windows in ID order.
+- App: `ConfigLoader` polls `gridlock.toml` once per second (an atomic-rename save replaces the file, which breaks an FSEvents file watch). An invalid file keeps the last valid config, logs the error, and the menu shows it. A reload sends `reconfigure` and registers the keymap again; changes to `managed-apps` apply after a restart. `StateStore` writes `state.json` only when it changes: hide records, layout overrides, restore hints, and the visible workspaces (focused last). Hints of windows whose app quit stay pending (at most 100), so an app relaunch places its windows by title or creation order.
+- Menu (rebuilt on open): status, config state or error, a dropped-edit notice, Workspaces (visible ones checked), Setup checks, Reload config, Open config, Restore all, Hidden before restart, Dump, Open log, Quit.
+- Setup checks (menu and log): Accessibility, "Displays have separate Spaces" off with two or more displays, Stage Manager off, edge tiling off, and a safe parking corner per display. A failing check opens its System Settings pane.
+- End-to-end: three new checks (hot reload of a ratio, an invalid file keeps the last valid config, and a split that survives a restart and an unchanged reload, returns its window through a restore hint, and drops after a TOML layout edit). The fixture writes its own `gridlock.toml` and starts with an empty `state.json`, and puts the user's files back. Gridlock now restores the visible workspaces at start, so the fixture shows workspace 1 after each launch. All pass; the hotkeys check still fails while Magnet runs, by design.
+- Not done: ratio drag (no UI yet), so layout edits come from splits only. The menu does not show the config path or the setup checks before the first open.
