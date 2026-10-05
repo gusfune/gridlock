@@ -1,4 +1,4 @@
-.PHONY: generate build run test integration format
+.PHONY: generate build run test integration format release
 
 APP := .build/xcode/Build/Products/Debug/Gridlock.app
 
@@ -21,3 +21,8 @@ integration: build
 
 format:
 	swift format --in-place --recursive App Packages/GridlockKit
+
+# Signed, notarized zip and cask in .build/release. Usage: make release VERSION=0.1.0
+# Needs TEAM_ID and NOTARY_PROFILE in the environment (see scripts/release.sh).
+release:
+	scripts/release.sh $(VERSION)
