@@ -37,8 +37,12 @@ final class AppController: NSObject {
   private var tracker: WindowTracker?
   private var overlay: HeaderOverlay?
   private var hotkeys: HotkeyCenter?
+  private var welcome: WelcomeWindowController?
+  /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
+  /// not start a second engine.
+  private var isStarting = false
 
-  /// Builds the menu and starts the engine once the Accessibility grant exists.
+  /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
     statusItem.button?.image = NSImage(
       systemSymbolName: "square.grid.2x2", accessibilityDescription: "Gridlock")
@@ -70,7 +74,33 @@ final class AppController: NSObject {
     source.resume()
     terminationSignal = source
     gridlockLog("gridlock: started, pid \(ProcessInfo.processInfo.processIdentifier)")
+    guard WelcomeWindowController.hasCompleted, isAccessibilityTrusted(prompt: false) else {
+      // A returning user who lost the grant skips the tour.
+      showWelcome(step: WelcomeWindowController.hasCompleted ? .permissions : .welcome)
+      return
+    }
     Task { await waitForPermission() }
+  }
+
+  /// Shows the onboarding window. Its last button starts the engine when the engine is not running.
+  private func showWelcome(step: WelcomeStep) {
+    if welcome == nil {
+      status = "Setup: finish the Welcome window"
+      welcome = WelcomeWindowController(step: step) { [weak self] in
+        guard let self else {
+          return
+        }
+        welcome = nil
+        if !isStarting {
+          Task { await self.waitForPermission() }
+        }
+      }
+    }
+    welcome?.show()
+  }
+
+  @objc private func showWelcomeFromMenu() {
+    showWelcome(step: .welcome)
   }
 
   /// `--restore`: a running Gridlock restores its windows. Without one, the records in `state.json`
@@ -97,7 +127,9 @@ final class AppController: NSObject {
   }
 
   private func waitForPermission() async {
-    var isTrusted = isAccessibilityTrusted(prompt: true)
+    isStarting = true
+    // The welcome window asks for the grant, so this loop only waits for a grant revoked meanwhile.
+    var isTrusted = isAccessibilityTrusted(prompt: false)
     while !isTrusted {
       status = "Accessibility: missing (grant in System Settings)"
       try? await Task.sleep(for: .seconds(2))
@@ -742,6 +774,7 @@ extension AppController: NSMenuDelegate {
     menu.addItem(item("Dump state to log", #selector(dumpFromMenu)))
     menu.addItem(item("Open log", #selector(openLog)))
     menu.addItem(.separator())
+    menu.addItem(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)))
     menu.addItem(item("About Gridlock", #selector(showAbout)))
     menu.addItem(item("Quit Gridlock", #selector(quit)))
   }

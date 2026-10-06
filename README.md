@@ -28,9 +28,12 @@ An ad-hoc build loses the Accessibility permission on each rebuild. To keep it, 
 
 ## First start
 
-1. Open Gridlock. It shows a grid icon in the menu bar and no Dock icon.
-2. Allow Gridlock in System Settings > Privacy & Security > Accessibility.
-3. Open the menu and look at the Setup submenu. Each failed check opens the setting that fixes it.
+1. Open Gridlock. The Welcome window opens, and the menu bar shows a grid icon. Gridlock has no Dock icon.
+2. Read the short tour, then click Allow for Accessibility and turn on Gridlock in System Settings. Screen Recording is optional. It gives the window button cover and the corner fill the title-bar colour.
+3. Click "Start using Gridlock". The button stays off until Accessibility is on. Gridlock does not move windows before you click it.
+4. Open the menu and look at the Setup submenu. Each failed check opens the setting that fixes it.
+
+"Welcome to Gridlock…" in the menu opens the window again. When Accessibility is off at launch, the window opens at the permissions page.
 
 The setup checks are:
 
