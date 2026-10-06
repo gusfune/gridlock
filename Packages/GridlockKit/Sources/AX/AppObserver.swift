@@ -23,6 +23,16 @@ public final class AppObserver {
   private let observer: AXObserver
   private let app: AXElement
   private let onEvent: @MainActor (WindowEvent, AXElement) -> Void
+  private var pending: Set<String> = [
+    kAXWindowCreatedNotification,
+    kAXFocusedWindowChangedNotification,
+    kAXWindowMovedNotification,
+    kAXWindowResizedNotification,
+  ]
+
+  /// Whether every app notification is registered. An app that is still launching refuses them
+  /// (`cannotComplete`), so the owner calls `subscribe()` again until this is true.
+  public var isSubscribed: Bool { pending.isEmpty }
 
   /// Starts observing `pid`. Returns `nil` when AX refuses the observer (no permission, or the
   /// process is not an AX client).
@@ -36,18 +46,24 @@ public final class AppObserver {
     self.app = AXElement.application(pid: pid)
     self.onEvent = onEvent
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
-    let appNotifications = [
-      kAXWindowCreatedNotification,
-      kAXFocusedWindowChangedNotification,
-      kAXWindowMovedNotification,
-      kAXWindowResizedNotification,
-    ]
-    for name in appNotifications {
-      AXObserverAddNotification(created, app.raw, name as CFString, refcon)
+    subscribe()
+  }
+
+  /// Registers the app notifications that are not registered yet, and watches the current windows.
+  ///
+  /// - Returns: `isSubscribed` after the attempt.
+  @discardableResult
+  public func subscribe() -> Bool {
+    for name in pending {
+      let result = AXObserverAddNotification(observer, app.raw, name as CFString, refcon)
+      if result == .success || result == .notificationAlreadyRegistered {
+        pending.remove(name)
+      }
     }
     for window in app.windows {
       watchWindow(window)
     }
+    return isSubscribed
   }
 
   /// Subscribes to the destroy and title-change notifications of one window.

@@ -24,7 +24,7 @@ private let accessibilitySettings = URL(
 /// - Stage Manager and the macOS edge tiling move windows behind Gridlock.
 /// - A display with no free bottom corner has nowhere to park hidden windows.
 @MainActor
-func runSetupChecks(displays: [Display]) -> [SetupCheck] {
+func runSetupChecks(displays: [Display], cornerFill: Bool) -> [SetupCheck] {
   let spaces = UserDefaults(suiteName: "com.apple.spaces")
   let windowManager = UserDefaults(suiteName: "com.apple.WindowManager")
   // The key is missing until the user changes the setting; the default is on.
@@ -34,7 +34,17 @@ func runSetupChecks(displays: [Display]) -> [SetupCheck] {
     windowManager?.object(forKey: key) as? Bool ?? true
   }
   let unparkable = displays.filter { parkingCorner(of: $0, among: displays) == nil }
-  return [
+  let screenRecording =
+    cornerFill
+    ? [
+      SetupCheck(
+        title: "Screen Recording permission (corner fill)", isPassing: hasScreenRecordingAccess(),
+        advice:
+          "Allow Gridlock in Privacy & Security > Screen & System Audio Recording, then restart Gridlock",
+        settingsURL: URL(
+          string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    ] : []
+  return screenRecording + [
     SetupCheck(
       title: "Accessibility permission", isPassing: isAccessibilityTrusted(prompt: false),
       advice: "Allow Gridlock in Privacy & Security > Accessibility", settingsURL: accessibilitySettings),

@@ -16,7 +16,6 @@ private final class FakeBackend: WindowBackend {
   var raises: [WindowID] = []
   var focused: [WindowID] = []
   var minimized: Set<WindowID> = []
-  var closed: [WindowID] = []
   /// The title-bar buttons relative to the window origin. A window not in the map has none.
   var buttons: [WindowID: CGRect] = [:]
   private var pending: [@MainActor () -> Void] = []
@@ -76,10 +75,6 @@ private final class FakeBackend: WindowBackend {
     }
   }
 
-  func close(_ window: WindowID) {
-    closed.append(window)
-  }
-
   /// Runs queued completions, including those queued by earlier completions.
   func flush() {
     while !pending.isEmpty {
@@ -108,7 +103,9 @@ private func makeEngine() throws -> (Engine, FakeBackend) {
     settings: FrameSettings(gap: 8, headerHeight: 24),
     displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
     workspaces: [
-      Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)")),
+      Workspace(
+        name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)"),
+        tabbedCells: ["code"]),
       Workspace(name: "mail", display: "main", layout: try parseLayout("cell:inbox")),
     ],
     rules: [try Rule(app: "com.tinyspeck.slackmacgap", target: .cell(workspace: nil, cell: "chat"))])
@@ -219,7 +216,8 @@ struct EngineTests {
     backend.flush()
     #expect(engine.dropTarget == nil && changes > before)
     #expect(engine.state.cell(of: 1) == chat)
-    #expect(backend.frames[1] == chatWindow)
+    // The emptied code cell goes away, so chat takes the whole display.
+    #expect(backend.frames[1] == CGRect(x: 8, y: 32, width: 984, height: 560))
     #expect(backend.focused == [1])
   }
 
@@ -384,6 +382,19 @@ struct EngineTests {
     #expect(engine.headers.first { $0.cell == code }?.isOverflowing == true)
   }
 
+  @Test("fit grows the cell to the size the window accepts and clears the badge")
+  func fitOverflow() throws {
+    let (engine, backend) = try makeEngine()
+    backend.minimumSizes[1] = CGSize(width: 668, height: 400)
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    engine.fitOverflow(in: code)
+    backend.flush()
+    #expect(engine.headers.first { $0.cell == code }?.isOverflowing == false)
+    #expect((backend.writes.last?.frame.width ?? 0) >= 668)
+  }
+
   @Test("a hide record is saved before the park write and removed after the unhide write")
   func hideRecords() throws {
     let (engine, backend) = try makeEngine()
@@ -437,7 +448,7 @@ struct EngineTests {
     var orders: [Int] = []
     engine.restoreHint = { snapshot, order in
       orders.append(order)
-      return snapshot.info.id == 7 ? chat : nil
+      return snapshot.info.id == 7 ? RestoreTarget(cell: chat) : nil
     }
     engine.windowAppeared(snapshot(5))
     engine.windowAppeared(snapshot(7))
@@ -474,15 +485,6 @@ struct EngineTests {
     engine.send(.activateWorkspace("mail"))
     backend.flush()
     #expect(engine.headers.allSatisfy { $0.titleBarButtons == nil })
-  }
-
-  @Test("close presses the close button of a managed window only")
-  func close() throws {
-    let (engine, backend) = try makeEngine()
-    engine.windowAppeared(snapshot(1))
-    engine.close(1)
-    engine.close(9)
-    #expect(backend.closed == [1])
   }
 
   @Test("a floated window is not snapped back, and comes back when toggled again")

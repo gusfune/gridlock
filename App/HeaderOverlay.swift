@@ -17,21 +17,85 @@ import SwiftUI
 /// drags and for windows dragged by their title bar.
 ///
 /// Title-bar block (M7): a second panel per header covers the close, minimize, and zoom buttons of
-/// the active window, so a click on them does nothing and the cursor shows "not allowed".
+/// the active window in the window's own top colour. Hover shows a lock. A click on the lock goes
+/// nowhere else and uncovers the buttons for `unlockDuration`.
+///
+/// Tooltips: the app is in the background, so AppKit tooltips do not show. A click-through panel
+/// shows the label of the hovered control instead.
 @MainActor
 final class HeaderOverlay {
   private static let settleDelay = Duration.milliseconds(150)
   /// Space around the title-bar buttons that the block also covers, in points.
   private static let blockMargin: CGFloat = 3
-  private var panels: [CellRef: (panel: NSPanel, host: HeaderHostingView, block: NSPanel)] = [:]
+  private static let unlockDuration = Duration.seconds(15)
+  private static let tooltipDelay = Duration.milliseconds(500)
+  /// How often visible windows are sampled again, so corner and cover colours follow the content.
+  private static let resampleInterval: TimeInterval = 3
+  private var panels: [CellRef: (panel: NSPanel, host: HeaderHostingView, block: NSPanel, fill: NSPanel)] =
+    [:]
+  private let sampler = CornerSampler()
+  private let styles = HeaderStyleStore()
+  /// Windows whose title-bar buttons are uncovered, until the date.
+  private var unlocked: [WindowID: Date] = [:]
+  private var resampleTimer: Timer?
+  private var tooltipTask: Task<Void, Never>?
+  private lazy var tooltipPanel = makeTooltipPanel()
   private var activeWindows: [CellRef: WindowID] = [:]
   private var reorderTask: Task<Void, Never>?
   private lazy var dropPanel = makeDropPanel()
   private weak var engine: Engine?
+  /// `true` fills the corner cut-outs of active windows with the window's own colours.
+  var fillsCorners = false {
+    didSet {
+      if fillsCorners != oldValue {
+        update()
+      }
+    }
+  }
+  /// `false` draws headers, tabs, and the drop preview with square corners.
+  var isRounded = true {
+    didSet {
+      guard isRounded != oldValue else {
+        return
+      }
+      dropPanel.contentView = dropView()
+      update()
+    }
+  }
+
+  /// Debug mode: each tab shows its window ID, the number the log uses for that window.
+  var showsWindowIDs = false {
+    didSet {
+      if showsWindowIDs != oldValue {
+        update()
+      }
+    }
+  }
 
   /// - Parameter engine: Receives header clicks and drags.
   init(engine: Engine) {
     self.engine = engine
+    allowCursorInBackground()
+    sampler.onChange = { [weak self] in self?.update() }
+    resampleTimer = Timer.scheduledTimer(withTimeInterval: Self.resampleInterval, repeats: true) {
+      [weak self] _ in
+      MainActor.assumeIsolated { self?.resample() }
+    }
+  }
+
+  /// `true` when samples are needed: for the corner fill, or for the cover colour when Screen
+  /// Recording is already granted. The cover never asks for the permission.
+  private var isSampling: Bool {
+    fillsCorners || hasScreenRecordingAccess()
+  }
+
+  private func resample() {
+    guard isSampling else {
+      return
+    }
+    for window in activeWindows.values {
+      sampler.sampleIfDue(window)
+    }
   }
 
   /// Shows the engine headers and the drop preview.
@@ -54,6 +118,7 @@ final class HeaderOverlay {
     for (ref, entry) in panels where !visible.contains(ref) {
       entry.panel.orderOut(nil)
       entry.block.orderOut(nil)
+      entry.fill.orderOut(nil)
       panels[ref] = nil
     }
     activeWindows = headers.reduce(into: [:]) { $0[$1.cell] = $1.activeWindow }
@@ -84,6 +149,9 @@ final class HeaderOverlay {
       if entry.block.isVisible {
         order(entry.block, above: activeWindows[ref])
       }
+      if entry.fill.isVisible, let window = activeWindows[ref] {
+        entry.fill.order(.below, relativeTo: Int(window))
+      }
     }
   }
 
@@ -98,27 +166,126 @@ final class HeaderOverlay {
   private func show(_ header: Header) {
     let entry = panels[header.cell] ?? makePanel()
     panels[header.cell] = entry
-    entry.host.rootView = HeaderView(header: header, send: send, drag: drag, close: close)
+    entry.host.rootView = HeaderView(
+      header: header, isRounded: isRounded, showsWindowIDs: showsWindowIDs,
+      style: styles.style(of: header.cell),
+      actions: actions)
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
     order(entry.panel, above: header.activeWindow)
-    if let buttons = header.titleBarButtons {
-      let frame = buttons.insetBy(dx: -Self.blockMargin, dy: -Self.blockMargin)
-      entry.block.setFrame(appKitFrame(frame), display: true)
-      order(entry.block, above: header.activeWindow)
-    } else {
-      entry.block.orderOut(nil)
+    if isSampling, let window = header.activeWindow {
+      sampler.sampleIfDue(window)
+    }
+    showBlock(entry.block, for: header)
+    showFill(entry.fill, for: header)
+  }
+
+  /// Covers the title-bar buttons of the active window, unless the user unlocked them.
+  private func showBlock(_ block: NSPanel, for header: Header) {
+    guard let buttons = header.titleBarButtons, let window = header.activeWindow,
+      (unlocked[window] ?? .distantPast) < Date(), let view = block.contentView as? BlockView
+    else {
+      block.orderOut(nil)
+      return
+    }
+    view.color = sampler.colors(of: window)?.topLeft.nsColor
+    view.onUnlock = { [weak self] in self?.unlock(window) }
+    let frame = buttons.insetBy(dx: -Self.blockMargin, dy: -Self.blockMargin)
+    block.setFrame(appKitFrame(frame), display: true)
+    order(block, above: window)
+  }
+
+  private func unlock(_ window: WindowID) {
+    gridlockLog("header: title-bar buttons of window \(window) unlocked")
+    unlocked[window] = Date().addingTimeInterval(TimeInterval(Self.unlockDuration.components.seconds))
+    update()
+    Task { [weak self] in
+      try? await Task.sleep(for: Self.unlockDuration)
+      self?.unlocked[window] = nil
+      self?.update()
     }
   }
 
-  private func makePanel() -> (panel: NSPanel, host: HeaderHostingView, block: NSPanel) {
+  private var actions: HeaderActions {
+    HeaderActions(
+      send: { [weak self] in self?.engine?.send($0) },
+      fit: { [weak self] in self?.engine?.fitOverflow(in: $0) },
+      drag: { [weak self] in self?.drag($0, isEnded: $1) },
+      hover: { [weak self] in self?.showTooltip($0) },
+      setStyle: { [weak self] style, cell in
+        self?.styles.set(style, for: cell)
+        self?.update()
+      })
+  }
+
+  /// Shows `text` under the cursor after `tooltipDelay`, or hides the tooltip for `nil`.
+  private func showTooltip(_ text: String?) {
+    tooltipTask?.cancel()
+    guard let text else {
+      tooltipPanel.orderOut(nil)
+      return
+    }
+    tooltipTask = Task { [weak self] in
+      try? await Task.sleep(for: Self.tooltipDelay)
+      guard let self, !Task.isCancelled else {
+        return
+      }
+      let host = NSHostingView(rootView: TooltipView(text: text))
+      let size = host.fittingSize
+      let cursor = NSEvent.mouseLocation
+      let screen = NSScreen.screens.first { $0.frame.contains(cursor) }?.visibleFrame ?? .infinite
+      let x = min(max(cursor.x - size.width / 2, screen.minX), screen.maxX - size.width)
+      tooltipPanel.contentView = host
+      tooltipPanel.setFrame(
+        CGRect(x: x, y: cursor.y - 24 - size.height, width: size.width, height: size.height), display: true)
+      tooltipPanel.orderFront(nil)
+    }
+  }
+
+  private func makeTooltipPanel() -> NSPanel {
+    let panel = NSPanel(
+      contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.level = .popUpMenu
+    panel.ignoresMouseEvents = true
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.backgroundColor = .clear
+    panel.isOpaque = false
+    panel.hasShadow = true
+    panel.collectionBehavior = [.transient, .fullScreenNone]
+    return panel
+  }
+
+  /// Puts the corner fill behind the active window. It hides while the window moves, and until the
+  /// first sample of the window is in.
+  private func showFill(_ fill: NSPanel, for header: Header) {
+    guard fillsCorners, let window = header.activeWindow, let frame = header.windowFrame else {
+      fill.orderOut(nil)
+      return
+    }
+    sampler.sampleIfDue(window)
+    guard let colors = sampler.colors(of: window) else {
+      fill.orderOut(nil)
+      return
+    }
+    fill.contentView = NSHostingView(rootView: CornerFillView(colors: colors))
+    fill.setFrame(appKitFrame(frame), display: true)
+    fill.order(.below, relativeTo: Int(window))
+  }
+
+  private func makePanel() -> (panel: NSPanel, host: HeaderHostingView, block: NSPanel, fill: NSPanel) {
     let panel = makeWindowPanel()
-    let host = HeaderHostingView(rootView: HeaderView(header: nil, send: send, drag: drag, close: close))
+    let host = HeaderHostingView(
+      rootView: HeaderView(
+        header: nil, isRounded: isRounded, showsWindowIDs: false, style: HeaderStyle(), actions: actions))
     panel.contentView = host
     let block = makeWindowPanel()
     // Explicit, so the window server does not pass clicks through the transparent pixels.
     block.ignoresMouseEvents = false
+    block.acceptsMouseMovedEvents = true
     block.contentView = BlockView()
-    return (panel, host, block)
+    let fill = makeWindowPanel()
+    fill.ignoresMouseEvents = true
+    return (panel, host, block, fill)
   }
 
   /// A panel that sits at `.normal` level next to a managed window and never activates Gridlock.
@@ -149,20 +316,16 @@ final class HeaderOverlay {
     panel.isOpaque = false
     panel.hasShadow = false
     panel.collectionBehavior = [.transient, .fullScreenNone]
-    panel.contentView = NSHostingView(
-      rootView: RoundedRectangle(cornerRadius: 8)
-        .fill(Color.accentColor.opacity(0.18))
-        .stroke(Color.accentColor, lineWidth: 3)
-        .accessibilityHidden(true))
+    panel.contentView = dropView()
     return panel
   }
 
-  private func send(_ event: Event) {
-    engine?.send(event)
-  }
-
-  private func close(_ window: WindowID) {
-    engine?.close(window)
+  private func dropView() -> NSView {
+    NSHostingView(
+      rootView: RoundedRectangle(cornerRadius: isRounded ? 8 : 0)
+        .fill(Color.accentColor.opacity(0.18))
+        .stroke(Color.accentColor, lineWidth: 3)
+        .accessibilityHidden(true))
   }
 
   /// Forwards a header drag with the cursor position. SwiftUI reports the drag location in the
@@ -190,12 +353,25 @@ final class HeaderHostingView: NSHostingView<HeaderView> {
   }
 }
 
-/// Covers the macOS title-bar buttons: it dims them, swallows clicks, and shows the "not allowed"
-/// cursor (PLAN.md "Title-bar buttons").
+/// Covers the macOS title-bar buttons in the window's top colour (PLAN.md "Title-bar buttons").
 ///
-/// A background app gets no cursor rects, so the cursor comes from a tracking area that is active
-/// always. Keyboard shortcuts such as Cmd-W still reach the app.
+/// Hover shows a lock. A click never reaches the buttons below; it calls `onUnlock`, which uncovers
+/// them for a while. A background app gets no cursor rects, so hover comes from a tracking area that
+/// is active always. Keyboard shortcuts such as Cmd-W still reach the app.
 final class BlockView: NSView {
+  /// The sampled title-bar colour, or `nil` for the window background colour.
+  var color: NSColor? {
+    didSet {
+      if color != oldValue {
+        needsDisplay = true
+      }
+    }
+  }
+  var onUnlock: (() -> Void)?
+  private var isHovering = false {
+    didSet { needsDisplay = true }
+  }
+
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
     true
   }
@@ -207,7 +383,8 @@ final class BlockView: NSView {
     }
     addTrackingArea(
       NSTrackingArea(
-        rect: .zero, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        rect: .zero,
+        options: [.cursorUpdate, .mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
         owner: self))
   }
 
@@ -216,50 +393,128 @@ final class BlockView: NSView {
   }
 
   override func mouseEntered(with event: NSEvent) {
+    isHovering = true
     NSCursor.operationNotAllowed.set()
   }
 
-  override func mouseExited(with event: NSEvent) {
-    NSCursor.arrow.set()
-  }
-
+  // The app under the cover resets the cursor as the mouse moves, so the cover sets it again.
   override func mouseMoved(with event: NSEvent) {
     NSCursor.operationNotAllowed.set()
   }
 
-  // Swallow the click, so it never reaches the button under the panel.
-  override func mouseDown(with event: NSEvent) {
-    NSCursor.operationNotAllowed.set()
+  override func mouseExited(with event: NSEvent) {
+    isHovering = false
+    NSCursor.arrow.set()
   }
 
-  override func mouseUp(with event: NSEvent) {}
+  // The click stops here, so it never reaches the button under the panel.
+  override func mouseDown(with event: NSEvent) {}
+
+  override func mouseUp(with event: NSEvent) {
+    isHovering = false
+    NSCursor.arrow.set()
+    onUnlock?()
+  }
 
   override func draw(_ dirtyRect: NSRect) {
-    NSColor.windowBackgroundColor.withAlphaComponent(0.7).setFill()
+    let fill = (color ?? .windowBackgroundColor).withAlphaComponent(0.97)
+    fill.setFill()
     NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+    guard isHovering,
+      let lock = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: bounds.height * 0.5, weight: .semibold))
+    else {
+      return
+    }
+    // Light text on a dark title bar, dark text on a light one.
+    let brightness =
+      fill.usingColorSpace(.sRGB).map {
+        0.299 * $0.redComponent + 0.587 * $0.greenComponent + 0.114 * $0.blueComponent
+      } ?? 1
+    let tinted = NSImage(size: lock.size, flipped: false) { rect in
+      lock.draw(in: rect)
+      (brightness < 0.5 ? NSColor.white : NSColor.black).withAlphaComponent(0.75).set()
+      rect.fill(using: .sourceAtop)
+      return true
+    }
+    tinted.draw(
+      in: CGRect(
+        x: bounds.midX - lock.size.width / 2, y: bounds.midY - lock.size.height / 2,
+        width: lock.size.width, height: lock.size.height))
   }
 
   override func isAccessibilityElement() -> Bool {
-    false
+    true
+  }
+
+  override func accessibilityRole() -> NSAccessibility.Role? {
+    .button
+  }
+
+  override func accessibilityLabel() -> String? {
+    "Unlock title-bar buttons for 15 seconds"
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    onUnlock?()
+    return true
+  }
+}
+
+/// The callbacks of a header, from the overlay.
+struct HeaderActions {
+  let send: (Event) -> Void
+  /// Grows a cell to the size its overflowing window accepts.
+  let fit: (CellRef) -> Void
+  /// Receives each drag step, then the end with `isEnded` set.
+  let drag: (DragItem, _ isEnded: Bool) -> Void
+  /// Shows a tooltip with the text, or hides it for `nil`.
+  let hover: (String?) -> Void
+  let setStyle: (HeaderStyle, CellRef) -> Void
+}
+
+/// A tooltip: a short label on a small rounded background.
+struct TooltipView: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .font(.system(size: 11))
+      .padding(.horizontal, 7)
+      .padding(.vertical, 3)
+      .background(RoundedRectangle(cornerRadius: 5).fill(.regularMaterial))
+      .fixedSize()
   }
 }
 
 /// The tab strip and the cell controls of one header.
 struct HeaderView: View {
   let header: Header?
-  let send: (Event) -> Void
-  /// Receives each drag step, then the end with `isEnded` set.
-  let drag: (DragItem, _ isEnded: Bool) -> Void
-  /// Presses the close button of a window.
-  let close: (WindowID) -> Void
+  let isRounded: Bool
+  let showsWindowIDs: Bool
+  let style: HeaderStyle
+  let actions: HeaderActions
 
   var body: some View {
     if let header {
       HStack(spacing: 2) {
-        windowControls(header)
+        if showsWindowIDs {
+          Text("\(header.cell.workspace)/\(header.cell.cell)")
+            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .accessibilityLabel("Cell \(header.cell.workspace)/\(header.cell.cell)")
+        }
         ForEach(Array(header.tabs.enumerated()), id: \.element.id) { index, tab in
-          TabButton(tab: tab, isActive: index == header.activeIndex) {
-            send(.selectTab(header.cell, index: index))
+          TabButton(
+            tab: tab, isActive: index == header.activeIndex, isRounded: isRounded,
+            showsWindowID: showsWindowIDs
+          ) {
+            actions.send(.selectTab(header.cell, index: index))
+          }
+          .onHover { isHovering in
+            let title = tab.title.isEmpty ? "Untitled" : tab.title
+            actions.hover(
+              isHovering ? (showsWindowIDs ? "#\(tab.id) \(tab.bundleID): \(title)" : title) : nil)
           }
           .simultaneousGesture(dragGesture(.window(tab.id)))
         }
@@ -268,100 +523,118 @@ struct HeaderView: View {
         }
         Spacer(minLength: 4)
         if header.isOverflowing {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
-            .help("The window is bigger than its cell")
-            .accessibilityLabel("Window bigger than cell")
+          Button {
+            actions.fit(header.cell)
+          } label: {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
+              .foregroundStyle(.orange).frame(width: 18, height: 18)
+          }
+          .buttonStyle(.borderless)
+          .hoverHighlight(cornerRadius: isRounded ? 4 : 0)
+          .onHover { actions.hover($0 ? "The window is bigger than its cell. Click to grow the cell." : nil) }
+          .accessibilityLabel("Window bigger than cell. Grow the cell to fit.")
         }
+        control(
+          header.hasTabs ? "square.stack.fill" : "square.stack",
+          header.hasTabs ? "Tabs on: new windows stack here" : "Tabs off: new windows split this cell",
+          .toggleTabs, header)
         control("rectangle.split.2x1", "Split horizontal", .split(.horizontal), header)
         control("rectangle.split.1x2", "Split vertical", .split(.vertical), header)
         control("arrow.left.and.right", "Expand horizontal", .expand(.horizontal), header)
         control("arrow.up.and.down", "Expand vertical", .expand(.vertical), header)
+        if header.isRemovable {
+          control("xmark.square", "Remove cell", .removeCell, header)
+        }
+        styleMenu(header.cell)
       }
       .padding(.horizontal, 4)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(
-        RoundedRectangle(cornerRadius: 6)
-          .fill(.regularMaterial)
-          .stroke(header.isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
-      )
+      .background(background(isFocused: header.isFocused))
       .contentShape(Rectangle())
       .gesture(dragGesture(.cell(header.cell)))
       .accessibilityHint("Drag a tab or the header onto another cell")
     }
   }
 
-  /// Close, minimize, and zoom for the active window (M8). They replace the blocked macOS buttons.
-  ///
-  /// Minimize shows the next tab, so the window stays in the cell as an inactive tab. A cell with one
-  /// tab has nothing to show instead, so the button is off there.
-  @ViewBuilder
-  private func windowControls(_ header: Header) -> some View {
-    if let window = header.activeWindow {
-      HStack(spacing: 0) {
-        WindowControl(symbol: "xmark", label: "Close window", tint: .red) {
-          close(window)
-        }
-        WindowControl(symbol: "minus", label: "Minimize to a background tab", tint: .yellow) {
-          send(.focus(header.cell))
-          send(.selectTab(header.cell, index: (header.activeIndex + 1) % header.tabs.count))
-        }
-        .disabled(header.tabs.count < 2)
-        WindowControl(symbol: "plus", label: "Zoom", tint: .green) {
-          send(.focus(header.cell))
-          send(.expand(.zoom))
+  /// The header background in the cell's style: solid or see-through, with an optional tint.
+  private func background(isFocused: Bool) -> some View {
+    let shape = RoundedRectangle(cornerRadius: isRounded ? 6 : 0)
+    return ZStack {
+      if style.isOpaque {
+        shape.fill(Color(nsColor: .windowBackgroundColor))
+      } else {
+        shape.fill(.regularMaterial)
+      }
+      if let tint = style.tintColor {
+        shape.fill(tint.opacity(style.isOpaque ? 0.45 : 0.3))
+      }
+      if let colors = style.shimmer {
+        ShimmerFill(colors: colors, shape: shape, opacity: style.isOpaque ? 0.55 : 0.4)
+      }
+      shape.stroke(isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
+    }
+  }
+
+  /// The style button: background (opaque or transparent) and tint, for this header only.
+  private func styleMenu(_ cell: CellRef) -> some View {
+    Menu {
+      Section("Background") {
+        ForEach([false, true], id: \.self) { isOpaque in
+          Toggle(
+            isOpaque ? "Opaque" : "Transparent",
+            isOn: Binding(
+              get: { style.isOpaque == isOpaque },
+              set: { _ in
+                var next = style
+                next.isOpaque = isOpaque
+                actions.setStyle(next, cell)
+              }))
         }
       }
-      .padding(.trailing, 4)
+      Section("Tint") {
+        ForEach([nil] + HeaderStyle.tints, id: \.self) { (tint: String?) in
+          Toggle(
+            tint?.capitalized ?? "None",
+            isOn: Binding(
+              get: { style.tint == tint },
+              set: { _ in
+                var next = style
+                next.tint = tint
+                actions.setStyle(next, cell)
+              }))
+        }
+      }
+    } label: {
+      Image(systemName: "pencil").font(.system(size: 10)).frame(width: 18, height: 18)
     }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    // AppKit draws a borderless menu and ignores modifiers on its label, so hover sits outside.
+    .hoverHighlight(cornerRadius: isRounded ? 4 : 0)
+    .onHover { actions.hover($0 ? "Header style" : nil) }
+    .accessibilityLabel("Header style")
   }
 
   /// A drag that starts after 6 pt, so a click on a tab or a control stays a click.
   private func dragGesture(_ item: DragItem) -> some Gesture {
     DragGesture(minimumDistance: 6)
-      .onChanged { _ in drag(item, false) }
-      .onEnded { _ in drag(item, true) }
+      .onChanged { _ in actions.drag(item, false) }
+      .onEnded { _ in actions.drag(item, true) }
   }
 
   /// A cell control. It focuses the cell first, because Core commands act on the focused cell.
   private func control(_ symbol: String, _ label: String, _ event: Event, _ header: Header) -> some View {
     Button {
-      send(.focus(header.cell))
-      send(event)
+      actions.send(.focus(header.cell))
+      actions.send(event)
     } label: {
       Image(systemName: symbol).font(.system(size: 10)).frame(width: 18, height: 18)
     }
     .buttonStyle(.borderless)
-    .help(label)
-    .accessibilityLabel(label)
-  }
-}
-
-/// A round window button in the colour of the macOS button it replaces. The symbol shows on hover,
-/// as on macOS, and always for VoiceOver through the label.
-private struct WindowControl: View {
-  let symbol: String
-  let label: String
-  let tint: Color
-  let action: () -> Void
-  @State private var isHovering = false
-  @Environment(\.isEnabled) private var isEnabled
-
-  var body: some View {
-    Button(action: action) {
-      ZStack {
-        Circle().fill(isEnabled ? tint : Color.secondary.opacity(0.35)).frame(width: 12, height: 12)
-        Image(systemName: symbol)
-          .font(.system(size: 7, weight: .bold))
-          .foregroundStyle(.black.opacity(0.6))
-          .opacity(isHovering && isEnabled ? 1 : 0)
-      }
-      .frame(width: 20, height: 20)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .onHover { isHovering = $0 }
-    .help(label)
+    // A borderless button is an AppKit button that takes the hover, so hover sits outside it.
+    .hoverHighlight(cornerRadius: isRounded ? 4 : 0)
+    .onHover { actions.hover($0 ? label : nil) }
     .accessibilityLabel(label)
   }
 }
@@ -370,6 +643,8 @@ private struct WindowControl: View {
 private struct TabButton: View {
   let tab: Header.Tab
   let isActive: Bool
+  let isRounded: Bool
+  let showsWindowID: Bool
   let action: () -> Void
 
   var body: some View {
@@ -378,11 +653,18 @@ private struct TabButton: View {
         if let icon = appIcon(tab.bundleID) {
           Image(nsImage: icon).resizable().frame(width: 14, height: 14).accessibilityHidden(true)
         }
+        if showsWindowID {
+          Text("#\(tab.id)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+        }
         Text(tab.title.isEmpty ? "Untitled" : tab.title).font(.system(size: 11)).lineLimit(1)
       }
       .padding(.horizontal, 6)
       .frame(maxWidth: 220, minHeight: 20)
-      .background(RoundedRectangle(cornerRadius: 4).fill(isActive ? Color.primary.opacity(0.15) : .clear))
+      .background(
+        RoundedRectangle(cornerRadius: isRounded ? 4 : 0).fill(
+          isActive ? Color.primary.opacity(0.15) : .clear)
+      )
+      .hoverHighlight(cornerRadius: isRounded ? 4 : 0)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -405,3 +687,91 @@ private func appIcon(_ bundleID: String) -> NSImage? {
 }
 
 @MainActor private var iconCache: [String: NSImage?] = [:]
+
+/// A band of colours that slides along the header without end. With Reduce Motion on, it stands
+/// still.
+///
+/// The gradient is two loops wide and moves left by one loop per period, so its start and end look
+/// the same and the motion has no jump. Redraws are capped at 30 per second to keep many headers cheap.
+private struct ShimmerFill<S: Shape>: View {
+  /// The time for one loop of the colours to cross the header.
+  private static var period: Double { 4 }
+
+  let colors: [Color]
+  let shape: S
+  let opacity: Double
+  @Environment(\.accessibilityReduceMotion) private var isReduceMotion
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isReduceMotion)) { context in
+      let phase =
+        isReduceMotion
+        ? 0
+        : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period)
+          / Self.period
+      GeometryReader { geometry in
+        LinearGradient(colors: colors + colors.dropFirst(), startPoint: .leading, endPoint: .trailing)
+          .frame(width: geometry.size.width * 2)
+          .offset(x: -phase * geometry.size.width)
+      }
+      .clipShape(shape)
+      .opacity(opacity)
+    }
+    .allowsHitTesting(false)
+  }
+}
+
+/// Lets Gridlock set the cursor while another app is active. Without it, macOS ignores
+/// `NSCursor.set()` from a background app, so the cursors of the covers and headers never show.
+///
+/// This uses the private CoreGraphics call `CGSSetConnectionProperty` with the
+/// "SetsCursorInBackground" key. It is looked up at run time, so a macOS without it only loses the
+/// cursor change.
+@MainActor
+private func allowCursorInBackground() {
+  typealias DefaultConnection = @convention(c) () -> Int32
+  typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+  let handle = UnsafeMutableRawPointer(bitPattern: -2)  // RTLD_DEFAULT
+  guard let connectionSymbol = dlsym(handle, "_CGSDefaultConnection"),
+    let setSymbol = dlsym(handle, "CGSSetConnectionProperty")
+  else {
+    gridlockLog("header: background cursor not available")
+    return
+  }
+  let connection = unsafeBitCast(connectionSymbol, to: DefaultConnection.self)()
+  let result = unsafeBitCast(setSymbol, to: SetProperty.self)(
+    connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+  if result != 0 {
+    gridlockLog("header: background cursor refused, error \(result)")
+  }
+}
+
+/// A light fill and the pointing-hand cursor while the mouse is over a tab or a header button.
+private struct HoverHighlight: ViewModifier {
+  let cornerRadius: CGFloat
+  @State private var isHovering = false
+
+  func body(content: Content) -> some View {
+    content
+      .background(
+        RoundedRectangle(cornerRadius: cornerRadius).fill(Color.primary.opacity(isHovering ? 0.1 : 0))
+      )
+      // The app under the header resets the cursor as the mouse moves, so each move sets it again.
+      .onContinuousHover { phase in
+        switch phase {
+        case .active:
+          isHovering = true
+          NSCursor.pointingHand.set()
+        case .ended:
+          isHovering = false
+          NSCursor.arrow.set()
+        }
+      }
+  }
+}
+
+extension View {
+  fileprivate func hoverHighlight(cornerRadius: CGFloat) -> some View {
+    modifier(HoverHighlight(cornerRadius: cornerRadius))
+  }
+}

@@ -1,5 +1,6 @@
 // AI-generated (Claude, Gridlock M6): the `state.json` model and restore-hint matching
 // (PLAN.md "State ownership" and "Window identity").
+import CoreGraphics
 import Darwin
 import GridlockCore
 import GridlockEngine
@@ -27,10 +28,12 @@ public struct RestoreHint: Codable, Sendable, Equatable {
   /// so this is the creation order.
   public let order: Int
   public let cell: CellRef
+  /// The centre of `cell` as a display fraction (`State.relativeCenter`). `nil` in older files.
+  public let center: CGPoint?
 
   public init(
     window: WindowID, pid: Int32, processStart: Double, bundleID: String, title: String, order: Int,
-    cell: CellRef
+    cell: CellRef, center: CGPoint? = nil
   ) {
     self.window = window
     self.pid = pid
@@ -39,6 +42,7 @@ public struct RestoreHint: Codable, Sendable, Equatable {
     self.title = title
     self.order = order
     self.cell = cell
+    self.center = center
   }
 }
 

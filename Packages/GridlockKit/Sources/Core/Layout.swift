@@ -49,6 +49,43 @@ public indirect enum Layout: Sendable, Hashable {
     }
   }
 
+  /// Returns the tree without the cell `id`. The siblings of the cell share its ratio in proportion,
+  /// and a split left with one child becomes that child. Returns `nil` when the tree is that cell.
+  func removingCell(_ id: CellID) -> Layout? {
+    switch self {
+    case .cell(let cellID, _):
+      return cellID == id ? nil : self
+    case .split(let axis, let ratios, let children):
+      let kept = zip(ratios, children).compactMap { ratio, child in
+        child.removingCell(id).map { (ratio, $0) }
+      }
+      guard kept.count > 1 else {
+        return kept.first?.1
+      }
+      let total = kept.reduce(0) { $0 + $1.0 }
+      return .split(axis: axis, ratios: kept.map { $0.0 / total }, children: kept.map(\.1))
+    }
+  }
+
+  /// Returns the tree with new ratios on the deepest `axis` split that holds the cell `id`. `adjust`
+  /// gets the ratios of that split and the index of the child that holds the cell. Returns `nil` when
+  /// no `axis` split holds the cell.
+  func adjustingRatios(around id: CellID, axis: Axis, _ adjust: ([Double], Int) -> [Double]) -> Layout? {
+    guard case .split(let ownAxis, let ratios, var children) = self,
+      let index = children.firstIndex(where: { $0.cellIDs.contains(id) })
+    else {
+      return nil
+    }
+    if let inner = children[index].adjustingRatios(around: id, axis: axis, adjust) {
+      children[index] = inner
+      return .split(axis: ownAxis, ratios: ratios, children: children)
+    }
+    guard ownAxis == axis else {
+      return nil
+    }
+    return .split(axis: ownAxis, ratios: adjust(ratios, index), children: children)
+  }
+
   /// Returns the name of the cell `id`, or `nil` when the tree has no such cell.
   public func name(of id: CellID) -> String? {
     switch self {

@@ -106,13 +106,6 @@ public final class AXWindowBackend: WindowBackend {
       }, then: completion)
   }
 
-  public func close(_ window: WindowID) {
-    guard let (pid, element) = windows[window] else {
-      return
-    }
-    executor(for: pid).run({ element.pressCloseButton() }, then: { _ in })
-  }
-
   public func exists(_ window: WindowID) -> Bool {
     windowExists(window)
   }

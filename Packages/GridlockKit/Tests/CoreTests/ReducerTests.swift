@@ -19,7 +19,9 @@ private func makeState() throws -> State {
     settings: FrameSettings(gap: 8, headerHeight: 24),
     displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
     workspaces: [
-      Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)")),
+      Workspace(
+        name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)"),
+        tabbedCells: ["code"]),
       Workspace(name: "mail", display: "main", layout: try parseLayout("cell:inbox")),
     ],
     rules: [
@@ -105,10 +107,12 @@ struct ReducerTests {
   func restoreHint() throws {
     let state = try makeState()
     let (slack, _) = reduce(
-      state, .windowAppeared(window(1, app: "com.tinyspeck.slackmacgap"), restoreHint: code))
+      state,
+      .windowAppeared(window(1, app: "com.tinyspeck.slackmacgap"), restoreHint: RestoreTarget(cell: code)))
     #expect(slack.cell(of: 1) == code)
     let (settings, _) = reduce(
-      state, .windowAppeared(window(2, app: "com.apple.systempreferences"), restoreHint: chat))
+      state,
+      .windowAppeared(window(2, app: "com.apple.systempreferences"), restoreHint: RestoreTarget(cell: chat)))
     #expect(settings.cell(of: 2) == chat)
   }
 
@@ -116,8 +120,91 @@ struct ReducerTests {
   func staleHint() throws {
     let stale = CellRef(workspace: "dev", cell: "gone")
     let (state, _) = reduce(
-      try makeState(), .windowAppeared(window(1, app: "com.tinyspeck.slackmacgap"), restoreHint: stale))
+      try makeState(),
+      .windowAppeared(window(1, app: "com.tinyspeck.slackmacgap"), restoreHint: RestoreTarget(cell: stale)))
     #expect(state.cell(of: 1) == chat)
+  }
+
+  @Test("a hint to a missing cell with a position goes to the closest cell, before the rule")
+  func closestHint() throws {
+    let stale = CellRef(workspace: "dev", cell: "gone")
+    let right = RestoreTarget(cell: stale, center: CGPoint(x: 0.9, y: 0.5))
+    let state = reduce(try makeState(), .windowAppeared(window(1), restoreHint: right)).0
+    #expect(state.cell(of: 1) == chat)
+    let left = RestoreTarget(cell: stale, center: CGPoint(x: 0.1, y: 0.1))
+    let ruled = reduce(
+      try makeState(), .windowAppeared(window(2, app: "com.tinyspeck.slackmacgap"), restoreHint: left)
+    ).0
+    #expect(ruled.cell(of: 2) == code)
+    #expect(try makeState().relativeCenter(of: chat) == CGPoint(x: 0.748, y: 0.5))
+  }
+
+  @Test("a cell whose last window closes goes away; a new empty split stays")
+  func emptiedCellGoesAway() throws {
+    var state = reduce(try makeState(), .windowAppeared(window(1))).0
+    state = reduce(state, .split(.horizontal)).0
+    let cells = state.workspaces.first { $0.name == "dev" }?.layout.cellIDs ?? []
+    #expect(cells.count == 3)
+    state = reduce(state, .windowGone(1)).0
+    let after = state.workspaces.first { $0.name == "dev" }?.layout.cellIDs ?? []
+    #expect(after.count == 2)
+  }
+
+  @Test("remove empty cells keeps filled cells and one cell per workspace")
+  func removeEmptyCells() throws {
+    var state = reduce(try makeState(), .windowAppeared(window(1))).0
+    state = reduce(state, .split(.horizontal)).0
+    state = reduce(state, .removeEmptyCells).0
+    for workspace in state.workspaces {
+      let cells = workspace.layout.cellIDs
+      #expect(cells.count == 1 || cells.allSatisfy { workspace.cells[$0]?.windows.isEmpty == false })
+    }
+    #expect(state.cell(of: 1) != nil)
+  }
+
+  @Test("the last cell of a workspace stays when its window closes")
+  func lastCellStays() throws {
+    var state = try makeState()
+    state = reduce(state, .windowAppeared(window(1))).0
+    state = reduce(state, .windowGone(1)).0
+    state = reduce(state, .windowAppeared(window(2))).0
+    state = reduce(state, .windowGone(2)).0
+    #expect(state.workspaces.first { $0.name == "dev" }?.layout.cellIDs.count == 1)
+  }
+
+  @Test("set ratios changes one workspace's top split and resizes its windows")
+  func setRatios() throws {
+    let start = reduce(try makeState(), .windowAppeared(window(1))).0
+    let (state, effects) = reduce(start, .setRatios(workspace: "dev", ratios: [0.75, 0.25]))
+    guard case .split(_, let ratios, _) = try #require(state.workspaces.first { $0.name == "dev" }).layout
+    else {
+      Issue.record("dev has no top split")
+      return
+    }
+    #expect(ratios == [0.75, 0.25])
+    #expect(effects.contains { if case .setFrame(1, _) = $0 { true } else { false } })
+    #expect(reduce(start, .setRatios(workspace: "dev", ratios: [0.5, 0.2])).0.workspaces == start.workspaces)
+  }
+
+  @Test("a position target picks the visible workspace of the display and the closest cell")
+  func positionTarget() throws {
+    let state = try makeState()
+    let target = try #require(state.positionTarget(of: CGRect(x: 700, y: 100, width: 200, height: 100)))
+    let placed = reduce(state, .windowAppeared(window(1), restoreHint: target)).0
+    #expect(placed.cell(of: 1) == chat)
+  }
+
+  @Test("a reload moves windows of a removed cell to the closest remaining cell")
+  func reloadClosest() throws {
+    let start = run(try makeState(), [.focus(chat), .windowAppeared(window(1))]).0
+    let fresh = Workspace(
+      name: "dev", display: "main", layout: try parseLayout("v(0.6, cell:top, cell:bottom)"))
+    let wide = Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:right)"))
+    let moved = reduce(start, .reconfigure(start.settings, workspaces: [wide], rules: [])).0
+    #expect(moved.cell(of: 1) == CellRef(workspace: "dev", cell: "right"))
+    #expect(
+      reduce(start, .reconfigure(start.settings, workspaces: [fresh], rules: [])).0.cell(of: 1)
+        == CellRef(workspace: "dev", cell: "top"))
   }
 
   @Test("rules apply only when a window is first seen")
@@ -312,6 +399,65 @@ struct ReducerTests {
     let (state, effects) = reduce(zoomed, .focusCell(.right))
     #expect(state.workspaces[0].expansion == nil)
     #expect(effects.first == .setFrame(1, codeWindow))
+  }
+}
+
+@Suite("reduce: new-window placement and cell edits")
+struct ReducerCellEditTests {
+  private let slack = "com.tinyspeck.slackmacgap"
+
+  @Test("a new window splits an occupied cell with tabs off along its longer side; a rule still stacks")
+  func newWindowSplits() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1, app: slack)), .focus(chat)]).0
+    let state = reduce(start, .windowAppeared(window(2))).0
+    let half = CellRef(workspace: "dev", cell: "chat-2")
+    // The chat cell is 488 wide and 584 tall, so it splits top and bottom.
+    #expect(state.workspaces[0].layout.dsl == "h(0.5, cell:code, v(0.5, cell:chat, cell:chat-2))")
+    #expect(state.contents(of: chat)?.windows == [1])
+    #expect(state.contents(of: half)?.windows == [2])
+    #expect(state.focus == half)
+
+    let ruled = reduce(state, .windowAppeared(window(3, app: slack))).0
+    #expect(ruled.contents(of: chat)?.windows == [1, 3])
+    #expect(ruled.workspaces[0].layout == state.workspaces[0].layout)
+  }
+
+  @Test("a new window takes an empty focused cell, and stacks in a cell with tabs on")
+  func newWindowFillsOrStacks() throws {
+    let empty = run(try makeState(), [.focus(chat), .windowAppeared(window(1))]).0
+    #expect(empty.contents(of: chat)?.windows == [1])
+    #expect(empty.workspaces[0].layout.cellIDs == ["code", "chat"])
+
+    let tabbed = run(empty, [.toggleTabs, .windowAppeared(window(2))]).0
+    #expect(tabbed.workspaces[0].tabbedCells == ["code", "chat"])
+    #expect(tabbed.contents(of: chat)?.windows == [1, 2])
+    #expect(reduce(tabbed, .toggleTabs).0.workspaces[0].tabbedCells == ["code"])
+  }
+
+  @Test("remove cell gives the space to the siblings and keeps cells with windows and the last cell")
+  func removeCell() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1)), .focus(chat)]).0
+    let (state, effects) = reduce(start, .removeCell)
+    #expect(state.workspaces[0].layout == .cell(id: "code", name: "code"))
+    #expect(state.workspaces[0].cells.keys.sorted() == ["code"])
+    #expect(state.focus == code)
+    #expect(
+      effects == [
+        .setFrame(1, CGRect(x: 8, y: 32, width: 984, height: 560)),
+        .hideHeader(chat),
+        .showHeader(code, CGRect(x: 8, y: 8, width: 984, height: 24)),
+      ])
+
+    #expect(reduce(state, .removeCell).0.workspaces[0].layout == state.workspaces[0].layout)
+    let occupied = run(start, [.focus(code), .removeCell]).0
+    #expect(occupied.workspaces[0].layout.cellIDs == ["code", "chat"])
+  }
+
+  @Test("removing a cell shares its ratio among the siblings in proportion")
+  func removeRatios() throws {
+    let layout = try parseLayout("h(0.5, 0.25, cell:a, cell:b, cell:c)")
+    #expect(layout.removingCell("b")?.dsl == "h(0.6666666666666666, cell:a, cell:c)")
+    #expect(layout.removingCell("b")?.removingCell("c") == .cell(id: "a", name: "a"))
   }
 }
 
@@ -552,10 +698,10 @@ struct ReloadTests {
     let effects: [Effect]
     (state, effects) = reduce(
       state, .reconfigure(FrameSettings(gap: 0, headerHeight: 24), workspaces: workspaces, rules: []))
-    // `chat` is gone, so its window joins `code` as a tab; `mail` is gone, so its window goes to
-    // the first workspace of its display.
-    #expect(state.contents(of: code)?.windows == [1, 2, 3])
-    #expect(state.contents(of: code)?.active == 1)
+    // `chat` and `mail` are gone. Their centres (right half, whole display) lie in `notes`, the
+    // bottom half, so their windows join it as tabs.
+    #expect(state.contents(of: code)?.windows == [1])
+    #expect(state.contents(of: CellRef(workspace: "dev", cell: "notes"))?.windows == [2, 3])
     #expect(state.activeWorkspaces["main"] == "dev")
     #expect(state.focus == code)
     #expect(state.rules.isEmpty)

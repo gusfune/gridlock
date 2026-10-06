@@ -42,6 +42,24 @@ public struct CellRef: Sendable, Hashable, Comparable, Codable {
   }
 }
 
+/// Where a window was before a restart: its cell, and the centre of that cell as a fraction of the
+/// display (0 to 1 on each axis). The centre finds the closest cell when the cell is gone.
+public struct RestoreTarget: Sendable, Hashable, Codable {
+  public let cell: CellRef
+  public let center: CGPoint?
+
+  public init(cell: CellRef, center: CGPoint? = nil) {
+    self.cell = cell
+    self.center = center
+  }
+
+  /// The cell of `workspace` closest to `center`. The empty cell ID matches no cell, so placement
+  /// always uses the position.
+  public init(workspace: String, center: CGPoint) {
+    self.init(cell: CellRef(workspace: workspace, cell: ""), center: center)
+  }
+}
+
 /// The tabs of one cell: an ordered list of windows and the index of the active tab.
 public struct CellContents: Sendable, Hashable {
   public private(set) var windows: [WindowID] = []
@@ -117,13 +135,16 @@ public struct Workspace: Sendable, Hashable {
   public internal(set) var expansion: Expansion?
   /// The cell that had focus last. Activation and moves into the workspace use it.
   public internal(set) var lastFocus: CellID?
+  /// Cells that take a new window as a tab. Any other occupied cell splits for a new window.
+  public internal(set) var tabbedCells: Set<CellID>
 
-  public init(name: String, display: DisplayID, layout: Layout) {
+  public init(name: String, display: DisplayID, layout: Layout, tabbedCells: Set<CellID> = []) {
     self.name = name
     self.display = display
     home = display
     self.layout = layout
     cells = Dictionary(uniqueKeysWithValues: layout.cellIDs.map { ($0, CellContents()) })
+    self.tabbedCells = tabbedCells.intersection(layout.cellIDs)
   }
 }
 
@@ -240,6 +261,59 @@ public struct State: Sendable {
   /// Returns the contents of `ref`, or `nil` when the cell does not exist.
   public func contents(of ref: CellRef) -> CellContents? {
     workspaceIndex(ref.workspace).flatMap { workspaces[$0].cells[ref.cell] }
+  }
+
+  /// The centre of the cell `ref` as a fraction of its display, or `nil` when the cell or the display
+  /// is missing. Fractions stay valid when the display or the gap changes.
+  public func relativeCenter(of ref: CellRef) -> CGPoint? {
+    guard let index = workspaceIndex(ref.workspace), let display = displays[workspaces[index].display],
+      let cell = frames(of: workspaces[index])?.cells[ref.cell]?.cell,
+      display.frame.width > 0, display.frame.height > 0
+    else {
+      return nil
+    }
+    return CGPoint(
+      x: (cell.midX - display.frame.minX) / display.frame.width,
+      y: (cell.midY - display.frame.minY) / display.frame.height)
+  }
+
+  /// A target near `frame` (AX space): the visible workspace of the display that holds the frame's
+  /// centre, else of the nearest display. `nil` when no display has a visible workspace.
+  public func positionTarget(of frame: CGRect) -> RestoreTarget? {
+    let point = CGPoint(x: frame.midX, y: frame.midY)
+    let distance = { (display: Display) -> CGFloat in
+      display.frame.contains(point)
+        ? -1 : hypot(display.frame.midX - point.x, display.frame.midY - point.y)
+    }
+    guard let display = orderedDisplays.min(by: { distance($0) < distance($1) }),
+      let workspace = activeWorkspaces[display.id], display.frame.width > 0, display.frame.height > 0
+    else {
+      return nil
+    }
+    return RestoreTarget(
+      workspace: workspace,
+      center: CGPoint(
+        x: (point.x - display.frame.minX) / display.frame.width,
+        y: (point.y - display.frame.minY) / display.frame.height))
+  }
+
+  /// The cell of `workspace` that contains `center` (a display fraction), else the cell whose
+  /// centre is nearest to it. Returns `nil` when the workspace or its display is missing.
+  public func closestCell(in workspace: String, to center: CGPoint) -> CellRef? {
+    guard let index = workspaceIndex(workspace), let display = displays[workspaces[index].display],
+      let cells = frames(of: workspaces[index])?.cells
+    else {
+      return nil
+    }
+    let point = CGPoint(
+      x: display.frame.minX + center.x * display.frame.width,
+      y: display.frame.minY + center.y * display.frame.height)
+    let distance = { (frame: CGRect) -> CGFloat in
+      frame.contains(point) ? -1 : hypot(frame.midX - point.x, frame.midY - point.y)
+    }
+    // Sorted IDs make a tie pick the same cell every time.
+    let id = cells.keys.sorted().min { distance(cells[$0]!.cell) < distance(cells[$1]!.cell) }
+    return id.map { CellRef(workspace: workspace, cell: $0) }
   }
 
   /// Returns the frames of `workspace` on its display, or `nil` when the display is not connected.

@@ -151,12 +151,6 @@ public struct AXElement: @unchecked Sendable {
     return frames.dropFirst().reduce(frames.first) { $0?.union($1) }
   }
 
-  /// Presses the close button of the window. Returns `false` when the window has none.
-  @discardableResult
-  public func pressCloseButton() -> Bool {
-    element(for: kAXCloseButtonAttribute)?.press() == .success
-  }
-
   /// Performs the press action (a click on a button or a menu item).
   @discardableResult
   public func press() -> AXError {

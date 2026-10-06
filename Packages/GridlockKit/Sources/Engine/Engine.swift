@@ -34,7 +34,7 @@ public final class Engine {
   public private(set) var hideRecords: [WindowID: HideRecord] = [:]
   /// Picks the cell of a window that appears, before rules apply (M6 restore hints). The second
   /// argument is the window's creation order: the rank of its ID among the app's managed windows.
-  public var restoreHint: ((WindowSnapshot, Int) -> CellRef?)?
+  public var restoreHint: ((WindowSnapshot, Int) -> RestoreTarget?)?
   /// `false` after `restoreAll`. The engine then ignores all input.
   public private(set) var isManaging = true
   private let backend: WindowBackend
@@ -63,6 +63,8 @@ public final class Engine {
   public private(set) var dropTarget: CellRef?
   /// Displays that show another native desktop (PLAN.md "Native Spaces").
   private var suspended: Set<DisplayID> = []
+  /// Displays that show another macOS Space. Gridlock pauses them.
+  public var suspendedDisplays: Set<DisplayID> { suspended }
 
   /// - Parameters:
   ///   - state: The initial Core state.
@@ -117,28 +119,49 @@ public final class Engine {
         cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
         isOverflowing: contents.active.map { overflows[$0] != nil } ?? false,
-        titleBarButtons: contents.active.flatMap(buttonFrame))
+        titleBarButtons: contents.active.flatMap(buttonFrame),
+        windowFrame: contents.active.flatMap(settledFrame),
+        hasTabs: workspace.tabbedCells.contains(ref.cell),
+        isRemovable: contents.windows.isEmpty && workspace.cells.count > 1)
     }
   }
 
   /// The title-bar buttons of `id` in AX space, while the window sits still at its placement.
   private func buttonFrame(of id: WindowID) -> CGRect? {
-    guard let offset = titleBarButtons[id] ?? nil, let placement = placements[id], !placement.isParked,
-      dragged[id] == nil, inFlight[id, default: 0] == 0
+    guard let offset = titleBarButtons[id] ?? nil, let frame = settledFrame(of: id) else {
+      return nil
+    }
+    return offset.offsetBy(dx: frame.minX, dy: frame.minY)
+  }
+
+  /// The frame of `id` in AX space, while the window sits still at a visible placement.
+  private func settledFrame(of id: WindowID) -> CGRect? {
+    guard let placement = placements[id], !placement.isParked, dragged[id] == nil,
+      inFlight[id, default: 0] == 0
     else {
       return nil
     }
-    return offset.offsetBy(dx: placement.expected.minX, dy: placement.expected.minY)
+    return placement.expected
   }
 
-  /// Reads the title-bar buttons of a managed window once.
-  private func readTitleBarButtons(of id: WindowID) {
-    guard titleBarButtons[id] == nil else {
+  /// Reads the title-bar buttons of a managed window. An app that is still building its window (Chrome
+  /// at launch) reports no buttons, so an empty read retries `attempts - 1` more times, 1 s apart.
+  private func readTitleBarButtons(of id: WindowID, attempts: Int = 5) {
+    guard titleBarButtons[id] == nil || attempts < 5 else {
       return
     }
     titleBarButtons[id] = .some(nil)
     backend.readTitleBarButtons(of: id) { [weak self] offset in
-      guard let self, self.owners[id] != nil, let offset else {
+      guard let self, self.owners[id] != nil else {
+        return
+      }
+      guard let offset else {
+        if attempts > 1 {
+          Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.readTitleBarButtons(of: id, attempts: attempts - 1)
+          }
+        }
         return
       }
       self.titleBarButtons[id] = offset
@@ -146,13 +169,13 @@ public final class Engine {
     }
   }
 
-  /// Presses the close button of a managed window. The tracker then reports the window as gone.
-  public func close(_ id: WindowID) {
-    guard owners[id] != nil else {
+  /// Grows the cell `ref` to the smallest size its overflowing active window accepts.
+  public func fitOverflow(in ref: CellRef) {
+    guard let window = state.contents(of: ref)?.active, let overflow = overflows[window] else {
       return
     }
-    log("engine: close window \(id)")
-    backend.close(id)
+    log("engine: fit cell \(ref.workspace)/\(ref.cell) to window \(window), \(overflow.accepted)")
+    send(.fitCell(ref, width: Double(overflow.accepted.width), height: Double(overflow.accepted.height)))
   }
 
   /// The cell frame of `dropTarget`, for the drop preview.
@@ -220,7 +243,10 @@ public final class Engine {
   // MARK: OS events
 
   /// Places a newly seen window. Known windows are ignored, so rules apply only once.
-  public func windowAppeared(_ snapshot: WindowSnapshot) {
+  ///
+  /// - Parameter isNearPosition: Without a restore hint, place the window in the cell closest to
+  ///   where it is now, for windows found by a rescan rather than just opened.
+  public func windowAppeared(_ snapshot: WindowSnapshot, isNearPosition: Bool = false) {
     let id = snapshot.info.id
     guard isManaging, owners[id] == nil else {
       return
@@ -242,7 +268,10 @@ public final class Engine {
     let order = owners.filter { $0.value == snapshot.pid && $0.key < id }.count
     infos[id] = snapshot.info
     owners[id] = snapshot.pid
-    send(.windowAppeared(snapshot.info, restoreHint: restoreHint?(snapshot, order)))
+    let hint =
+      restoreHint?(snapshot, order)
+      ?? (isNearPosition ? state.positionTarget(of: snapshot.report.frame) : nil)
+    send(.windowAppeared(snapshot.info, restoreHint: hint))
     if state.cell(of: id) == nil {
       infos[id] = nil
       owners[id] = nil
@@ -293,6 +322,19 @@ public final class Engine {
     }
     forget(id)
     send(.windowGone(id))
+  }
+
+  /// Stops managing the windows of `pid`. Hidden windows come back first, at their saved frame.
+  public func release(pid: Int32) {
+    for (id, owner) in owners where owner == pid {
+      if let record = hideRecords[id] {
+        if record.method == .minimized {
+          backend.setMinimized(false, of: id)
+        }
+        backend.setFrame(record.restore, of: id) { _ in }
+      }
+      windowGone(id)
+    }
   }
 
   /// Removes every window of a terminated app.
@@ -438,6 +480,9 @@ public final class Engine {
       // Exact, anchored, or limited by the app in another way: accept the result.
       placement.expected = actual
       placements[id] = placement
+      if !isTooBig, overflows.removeValue(forKey: id) != nil {
+        onChange?()
+      }
       if placement.isParked {
         hideRecords[id]?.parkedFrame = actual
         saveHideRecords()
@@ -611,13 +656,14 @@ extension Event {
   /// `true` for user commands. After a command, the focused cell's active window takes focus.
   fileprivate var isCommand: Bool {
     switch self {
-    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged, .reconfigure:
+    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged, .reconfigure,
+      .setRatios, .fitCell, .removeEmptyCells:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.
     case .toggleFloat:
       false
     case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
-      .expand, .activateWorkspace, .moveToWorkspace, .moveToDisplay:
+      .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay:
       true
     }
   }

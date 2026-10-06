@@ -1,16 +1,20 @@
 // AI-generated (Claude, Gridlock M6): workspaces from the config, with saved layout edits applied.
 import GridlockCore
 
-/// A layout edit (split) saved in `state.json`, with the base layout it started from.
+/// A layout edit (split, cell removal, tabs toggle) saved in `state.json`, with the base layout it
+/// started from.
 public struct StoredLayout: Codable, Sendable, Equatable {
   /// The TOML base layout as DSL (`Layout.dsl`), when the edit was made.
   public let base: String
   /// The edited layout as DSL.
   public let layout: String
+  /// The cells with tabs on, sorted. `nil` in files from before tab toggles.
+  public let tabs: [CellID]?
 
-  public init(base: String, layout: String) {
+  public init(base: String, layout: String, tabs: [CellID]? = nil) {
     self.base = base
     self.layout = layout
+    self.tabs = tabs
   }
 }
 
@@ -60,14 +64,16 @@ public func planWorkspaces(_ config: Config, displays: [Display], overrides: [St
   var dropped: [String] = []
   let workspaces = bases.map { base in
     var layout = base.layout
+    var tabs: Set<CellID> = []
     if let override = overrides[base.name] {
       if override.base == base.layout.dsl, let edited = try? parseLayout(override.layout) {
         layout = edited
+        tabs = Set(override.tabs ?? [])
       } else {
         dropped.append(base.name)
       }
     }
-    return Workspace(name: base.name, display: base.display, layout: layout)
+    return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs)
   }
   return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped)
 }
@@ -92,14 +98,38 @@ private func generatedNames(_ config: Config, displays: [Display], startingAt fi
   }
 }
 
-/// The layout edits of `state`: every workspace whose layout differs from its base in `config`.
+/// Carries a ratio change of a base layout's top split into the edits made on that base, so a new
+/// ratio keeps the splits the user made. An edit whose top split has another axis or child count
+/// stays as it is, and `planWorkspaces` drops it as usual.
+public func rebasedOverrides(_ overrides: [String: StoredLayout], from old: Layout, to new: Layout)
+  -> [String: StoredLayout]
+{
+  guard case .split(let axis, _, let oldChildren) = old, case .split(axis, let ratios, oldChildren) = new,
+    old != new
+  else {
+    return overrides
+  }
+  return overrides.mapValues { stored in
+    guard stored.base == old.dsl, let edited = try? parseLayout(stored.layout),
+      case .split(axis, _, let children) = edited, children.count == ratios.count
+    else {
+      return stored
+    }
+    let layout = Layout.split(axis: axis, ratios: ratios, children: children)
+    return StoredLayout(base: new.dsl, layout: layout.dsl, tabs: stored.tabs)
+  }
+}
+
+/// The layout edits of `state`: every workspace whose layout differs from its base in `config`, or
+/// that has a cell with tabs on.
 public func layoutOverrides(of state: State, config: Config) -> [String: StoredLayout] {
   var overrides: [String: StoredLayout] = [:]
   for workspace in state.workspaces {
     let base = config.baseLayout(of: workspace.name).dsl
     let layout = workspace.layout.dsl
-    if layout != base {
-      overrides[workspace.name] = StoredLayout(base: base, layout: layout)
+    if layout != base || !workspace.tabbedCells.isEmpty {
+      let tabs = workspace.tabbedCells.isEmpty ? nil : workspace.tabbedCells.sorted()
+      overrides[workspace.name] = StoredLayout(base: base, layout: layout, tabs: tabs)
     }
   }
   return overrides

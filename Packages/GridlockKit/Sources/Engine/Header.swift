@@ -24,6 +24,13 @@ public struct Header: Sendable, Equatable {
   /// The close, minimize, and zoom buttons of the active window in AX space, while the window
   /// sits still in its cell. `nil` when the window has none or is moving.
   public let titleBarButtons: CGRect?
+  /// The frame of the active window in AX space, while the window sits still in its cell. `nil`
+  /// when the window is moving or parked.
+  public let windowFrame: CGRect?
+  /// `true` when the cell takes new windows as tabs.
+  public let hasTabs: Bool
+  /// `true` for an empty cell that is not the last cell of its workspace.
+  public let isRemovable: Bool
 
   /// The active window, or `nil` for an empty cell.
   public var activeWindow: WindowID? {

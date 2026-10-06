@@ -19,6 +19,7 @@ final class AppController: NSObject {
   static let commandNotification = Notification.Name("dev.gridlock.command")
   /// The longest wait for apps to take back their windows when Gridlock quits.
   private static let quitTimeout = Duration.seconds(3)
+  private static let emptyCellDelay = Duration.seconds(8)
 
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private let sentinels = SpaceSentinels()
@@ -53,7 +54,7 @@ final class AppController: NSObject {
       self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
     )
     center.addObserver(
-      self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification,
+      self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification,
       object: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification,
@@ -103,7 +104,8 @@ final class AppController: NSObject {
       isTrusted = isAccessibilityTrusted(prompt: false)
     }
     status = "Starting"
-    for check in runSetupChecks(displays: currentDisplays()) where !check.isPassing {
+    for check in runSetupChecks(displays: currentDisplays(), cornerFill: applied.cornerFill)
+    where !check.isPassing {
       gridlockLog("setup: \(check.title) fails: \(check.advice)")
     }
     recover(store.launchHides, mode: .unparkOnly) { [weak self] left in
@@ -126,10 +128,8 @@ final class AppController: NSObject {
     }
     let backend = AXWindowBackend()
     let engine = Engine(state: state, backend: backend, log: gridlockLog)
-    let managedApps = (UserDefaults.standard.stringArray(forKey: "managedApps") ?? config.managedApps).map(
-      Set.init)
-    let tracker = WindowTracker(engine: engine, backend: backend, log: gridlockLog) { bundleID in
-      managedApps?.contains(bundleID) ?? true
+    let tracker = WindowTracker(engine: engine, backend: backend, log: gridlockLog) { [weak self] in
+      self?.isManaged($0) ?? false
     }
     let overlay = HeaderOverlay(engine: engine)
     engine.onChange = { [weak self, weak overlay] in
@@ -141,12 +141,33 @@ final class AppController: NSObject {
     self.engine = engine
     self.tracker = tracker
     self.overlay = overlay
+    overlay.isRounded = config.roundedCorners
+    overlay.fillsCorners = config.cornerFill
+    overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     engine.start()
     startHotkeys(config.keymap, engine: engine)
     spaceChanged()
     tracker.start()
-    status = "Managing \(managedApps.map { "\($0.count) app(s)" } ?? "all apps")"
+    status = managedStatus()
     gridlockLog("gridlock: engine started on \(state.displays.count) display(s)")
+    // The restore hints place the last session's windows within the first seconds. Cells that stay
+    // empty after that (their windows closed while Gridlock was off) go away.
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.emptyCellDelay)
+      self?.engine?.send(.removeEmptyCells)
+    }
+  }
+
+  /// `true` when Gridlock manages `bundleID`. The `managedApps` default (integration tests) wins over
+  /// the config.
+  private func isManaged(_ bundleID: String) -> Bool {
+    UserDefaults.standard.stringArray(forKey: "managedApps").map { $0.contains(bundleID) }
+      ?? applied.manages(bundleID)
+  }
+
+  private func managedStatus() -> String {
+    let ignored = applied.ignoredApps.isEmpty ? "" : ", \(applied.ignoredApps.count) ignored"
+    return "Managing \(applied.managedApps.map { "\($0.count) app(s)" } ?? "all apps")\(ignored)"
   }
 
   /// Registers `keymap`, replacing any earlier registration.
@@ -189,16 +210,41 @@ final class AppController: NSObject {
       return
     }
     let config = loader.config
-    let overrides = layoutOverrides(of: engine.state, config: applied)
+    let overrides = rebasedOverrides(
+      layoutOverrides(of: engine.state, config: applied), from: applied.layout, to: config.layout)
     let plan = planWorkspaces(config, displays: currentDisplays(), overrides: overrides)
     logDropped(plan)
-    if config.managedApps != applied.managedApps {
-      gridlockLog("config: managed-apps changes apply after a restart")
-    }
+    let wasManaged = runningApps().filter { isManaged($0.bundleIdentifier ?? "") }
     applied = config
+    applyManagedApps(wasManaged: wasManaged)
+    overlay?.isRounded = config.roundedCorners
+    overlay?.fillsCorners = config.cornerFill
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
     gridlockLog("config: applied, \(plan.workspaces.count) workspace(s), \(config.rules.count) rule(s)")
+  }
+
+  private func runningApps() -> [NSRunningApplication] {
+    NSWorkspace.shared.runningApplications.filter {
+      $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    }
+  }
+
+  /// Releases apps that are no longer managed and takes in apps that now are. A newly managed app's
+  /// windows go to the cells closest to where they are.
+  private func applyManagedApps(wasManaged: [NSRunningApplication]) {
+    let before = Set(wasManaged.map(\.processIdentifier))
+    for app in runningApps() {
+      let isNow = isManaged(app.bundleIdentifier ?? "")
+      if before.contains(app.processIdentifier), !isNow {
+        gridlockLog("gridlock: released \(app.bundleIdentifier ?? "?")")
+        tracker?.release(app)
+      } else if !before.contains(app.processIdentifier), isNow {
+        gridlockLog("gridlock: managing \(app.bundleIdentifier ?? "?")")
+        tracker?.rescan(app)
+      }
+    }
+    status = managedStatus()
   }
 
   private func reloadConfig() {
@@ -227,7 +273,8 @@ final class AppController: NSObject {
         contents.windows.compactMap { id in
           engine.managedWindow(id).map {
             ManagedWindow(
-              id: id, pid: $0.pid, info: $0.info, cell: CellRef(workspace: workspace.name, cell: cell))
+              id: id, pid: $0.pid, info: $0.info, cell: CellRef(workspace: workspace.name, cell: cell),
+              center: state.relativeCenter(of: CellRef(workspace: workspace.name, cell: cell)))
           }
         }
       }
@@ -247,9 +294,13 @@ final class AppController: NSObject {
     }
   }
 
-  /// An activated app brings its windows above the header panels.
-  @objc private func appActivated() {
+  /// An activated app brings its windows above the header panels. Its windows that Gridlock missed
+  /// (not on screen at launch) join the grid now.
+  @objc private func appActivated(_ note: Notification) {
     overlay?.scheduleReorder()
+    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+      tracker?.rescan(app)
+    }
   }
 
   /// Remaps workspaces: a new display gets new workspaces, the workspaces of a removed display
@@ -296,6 +347,17 @@ final class AppController: NSObject {
 
   // MARK: Menu
 
+  /// Shows the standard About panel: icon, name, version, and build from Info.plist.
+  @objc private func showAbout() {
+    // A menu-bar app is not active, so the panel would open behind other windows.
+    NSApp.activate()
+    NSApp.orderFrontStandardAboutPanel(options: [
+      .credits: NSAttributedString(
+        string: "A tiling window manager for macOS with fixed cells, tabs, and workspaces.",
+        attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+    ])
+  }
+
   private func item(_ title: String, _ action: Selector) -> NSMenuItem {
     let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
     item.target = self
@@ -308,25 +370,165 @@ final class AppController: NSObject {
     return item
   }
 
-  /// "Workspaces": every workspace, with a check on the visible ones.
-  private func workspacesItem(_ engine: Engine) -> NSMenuItem {
+  /// One section per display, left to right: a title, the workspaces of the display with the apps
+  /// in them, and the split ratio of the visible workspace. A display that shows another macOS Space
+  /// is paused, and its section says so.
+  private func displaySections(_ engine: Engine) -> [NSMenuItem] {
     let state = engine.state
-    let visible = Set(state.activeWorkspaces.values)
+    let screens = Dictionary(
+      NSScreen.screens.map { (displayID(of: $0), $0.localizedName) }, uniquingKeysWith: { first, _ in first })
+    let displays = state.orderedDisplays
+    return displays.enumerated().flatMap { position, display -> [NSMenuItem] in
+      let place = displays.count == 2 ? (position == 0 ? "Left" : "Right") : "Display \(position + 1)"
+      var items: [NSMenuItem] = [.separator(), label("\(place): \(screens[display.id] ?? "display")")]
+      let isPaused = engine.suspendedDisplays.contains(display.id)
+      if isPaused {
+        items.append(label("  Paused: another macOS Space is showing here"))
+      }
+      let visible = state.activeWorkspaces[display.id]
+      for workspace in state.workspaces where workspace.display == display.id {
+        let apps = appNames(in: workspace, engine: engine)
+        let entry = item(
+          "Workspace \(workspace.name)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
+          #selector(activateWorkspace(_:)))
+        entry.representedObject = workspace.name
+        entry.state = workspace.name == visible ? .on : .off
+        entry.indentationLevel = 1
+        entry.isEnabled = !isPaused
+        items.append(entry)
+      }
+      if let workspace = state.workspaces.first(where: { $0.name == visible }),
+        let ratio = ratioItem(workspace)
+      {
+        ratio.indentationLevel = 1
+        items.append(ratio)
+      }
+      return items
+    }
+  }
+
+  /// Up to three app names of the windows in `workspace`, then a count of the rest.
+  private func appNames(in workspace: Workspace, engine: Engine) -> String {
+    let pids = workspace.cells.values.flatMap(\.windows).compactMap { engine.managedWindow($0)?.pid }
+    var names: [String] = []
+    for pid in pids {
+      if let name = NSRunningApplication(processIdentifier: pid)?.localizedName, !names.contains(name) {
+        names.append(name)
+      }
+    }
+    let shown = names.prefix(3).joined(separator: ", ")
+    return names.count > 3 ? "\(shown) +\(names.count - 3)" : shown
+  }
+
+  /// "Gap": common gap sizes, with a check on the current one. A choice writes `gap` to the TOML file,
+  /// so the file stays the one source of the setting.
+  private func gapItem() -> NSMenuItem {
+    let current = Int(applied.settings.gap)
     let submenu = NSMenu()
-    for workspace in state.workspaces {
-      let entry = item(workspace.name, #selector(activateWorkspace(_:)))
-      entry.representedObject = workspace.name
-      entry.state = visible.contains(workspace.name) ? .on : .off
+    for gap in Set([0, 2, 4, 6, 8, 12, 16, 24, current]).sorted() {
+      let entry = item(gap == 8 ? "\(gap) pt (default)" : "\(gap) pt", #selector(setGap(_:)))
+      entry.representedObject = gap
+      entry.state = gap == current ? .on : .off
       submenu.addItem(entry)
     }
-    let parent = NSMenuItem(title: "Workspaces", action: nil, keyEquivalent: "")
+    let parent = NSMenuItem(title: "Gap: \(current) pt", action: nil, keyEquivalent: "")
     parent.submenu = submenu
     return parent
   }
 
+  /// "Manage <app>": turns management of the frontmost app on or off. With `managed-apps` set, the
+  /// toggle edits that list; otherwise it edits `ignored-apps`.
+  private func manageAppItem() -> NSMenuItem? {
+    guard let app = NSWorkspace.shared.frontmostApplication, let bundleID = app.bundleIdentifier,
+      app.processIdentifier != ProcessInfo.processInfo.processIdentifier, app.activationPolicy == .regular
+    else {
+      return nil
+    }
+    let entry = item("Manage \u{201C}\(app.localizedName ?? bundleID)\u{201D}", #selector(toggleManaged(_:)))
+    entry.representedObject = bundleID
+    entry.state = isManaged(bundleID) ? .on : .off
+    return entry
+  }
+
+  @objc private func toggleManaged(_ sender: NSMenuItem) {
+    guard let bundleID = sender.representedObject as? String else {
+      return
+    }
+    let isOn = !isManaged(bundleID)
+    if let managed = applied.managedApps {
+      let next = isOn ? managed + [bundleID] : managed.filter { $0 != bundleID }
+      loader.set("managed-apps", to: tomlStringArray(next))
+    } else {
+      let ignored = applied.ignoredApps
+      let next = isOn ? ignored.filter { $0 != bundleID } : ignored + [bundleID]
+      loader.set("ignored-apps", to: tomlStringArray(next))
+    }
+    reloadConfig()
+  }
+
+  /// "Split ratio" of one workspace: the ratio of its two top-level parts. `nil` when the top split
+  /// does not have two parts. The choice is saved with the workspace's layout edits.
+  private func ratioItem(_ workspace: Workspace) -> NSMenuItem? {
+    guard case .split(_, let ratios, let children) = workspace.layout, children.count == 2 else {
+      return nil
+    }
+    let choices: [(String, Double)] = [("1:1", 0.5), ("3:2", 0.6), ("2:1", 0.6667), ("3:1", 0.75)]
+    let submenu = NSMenu()
+    for (title, ratio) in choices {
+      let entry = item(title, #selector(setRatio(_:)))
+      entry.representedObject = RatioChoice(workspace: workspace.name, ratio: ratio)
+      entry.state = abs(ratios[0] - ratio) < 0.01 ? .on : .off
+      submenu.addItem(entry)
+    }
+    let current = choices.first { abs(ratios[0] - $0.1) < 0.01 }?.0 ?? String(format: "%.2f", ratios[0])
+    let parent = NSMenuItem(title: "Split ratio: \(current)", action: nil, keyEquivalent: "")
+    parent.submenu = submenu
+    return parent
+  }
+
+  @objc private func setRatio(_ sender: NSMenuItem) {
+    guard let choice = sender.representedObject as? RatioChoice else {
+      return
+    }
+    engine?.send(.setRatios(workspace: choice.workspace, ratios: [choice.ratio, 1 - choice.ratio]))
+  }
+
+  @objc private func setGap(_ sender: NSMenuItem) {
+    guard let gap = sender.representedObject as? Int else {
+      return
+    }
+    loader.set("gap", to: "\(gap)")
+    reloadConfig()
+  }
+
+  /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
+  private static let debugKey = "showsWindowIDs"
+
+  @objc private func toggleDebug() {
+    let isOn = !UserDefaults.standard.bool(forKey: Self.debugKey)
+    UserDefaults.standard.set(isOn, forKey: Self.debugKey)
+    overlay?.showsWindowIDs = isOn
+    gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
+  }
+
+  @objc private func toggleRoundedCorners() {
+    loader.set("rounded-corners", to: applied.roundedCorners ? "false" : "true")
+    reloadConfig()
+  }
+
+  /// Turning the fill on asks for Screen Recording when Gridlock does not have it yet.
+  @objc private func toggleCornerFill() {
+    let isOn = !applied.cornerFill
+    if isOn, !hasScreenRecordingAccess() {
+      CGRequestScreenCaptureAccess()
+    }
+    loader.set("corner-fill", to: isOn ? "true" : "false")
+    reloadConfig()
+  }
+
   /// "Setup": the onboarding checks. A failing check opens its System Settings pane.
   private func setupItem() -> NSMenuItem {
-    let checks = runSetupChecks(displays: currentDisplays())
+    let checks = runSetupChecks(displays: currentDisplays(), cornerFill: applied.cornerFill)
     let failing = checks.filter { !$0.isPassing }.count
     let submenu = NSMenu()
     for check in checks {
@@ -471,11 +673,26 @@ extension AppController: NSMenuDelegate {
     if let configNotice {
       menu.addItem(label(configNotice))
     }
-    if let engine, engine.isManaging {
-      menu.addItem(workspacesItem(engine))
-    }
     menu.addItem(setupItem())
+    if let engine, engine.isManaging {
+      for entry in displaySections(engine) {
+        menu.addItem(entry)
+      }
+    }
     menu.addItem(.separator())
+    if let manage = manageAppItem() {
+      menu.addItem(manage)
+    }
+    menu.addItem(gapItem())
+    let corners = item("Rounded corners", #selector(toggleRoundedCorners))
+    corners.state = applied.roundedCorners ? .on : .off
+    menu.addItem(corners)
+    let fill = item("Fill window corners", #selector(toggleCornerFill))
+    fill.state = applied.cornerFill ? .on : .off
+    menu.addItem(fill)
+    let debug = item("Debug: show window IDs", #selector(toggleDebug))
+    debug.state = UserDefaults.standard.bool(forKey: Self.debugKey) ? .on : .off
+    menu.addItem(debug)
     menu.addItem(item("Reload config", #selector(reloadFromMenu)))
     menu.addItem(item("Open config", #selector(openConfig)))
     menu.addItem(.separator())
@@ -487,6 +704,7 @@ extension AppController: NSMenuDelegate {
     menu.addItem(item("Dump state to log", #selector(dumpFromMenu)))
     menu.addItem(item("Open log", #selector(openLog)))
     menu.addItem(.separator())
+    menu.addItem(item("About Gridlock", #selector(showAbout)))
     menu.addItem(item("Quit Gridlock", #selector(quit)))
   }
 }
@@ -513,5 +731,16 @@ extension AppController: NSApplicationDelegate {
       self?.replyToTermination()
     }
     return .terminateLater
+  }
+}
+
+/// A split ratio menu choice for one workspace.
+private final class RatioChoice: NSObject {
+  let workspace: String
+  let ratio: Double
+
+  init(workspace: String, ratio: Double) {
+    self.workspace = workspace
+    self.ratio = ratio
   }
 }

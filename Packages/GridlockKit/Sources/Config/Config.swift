@@ -31,6 +31,12 @@ public struct Config: Sendable, Equatable {
   public let keymap: [KeyChord: Command]
   /// The apps Gridlock manages. `nil` means all regular apps.
   public let managedApps: [String]?
+  /// Apps Gridlock never manages, also when `managedApps` is `nil`.
+  public let ignoredApps: [String]
+  /// `false` draws headers, tabs, and the drop preview with square corners.
+  public let roundedCorners: Bool
+  /// `true` fills the corner cut-outs of windows with their own colours. Needs Screen Recording.
+  public let cornerFill: Bool
 
   /// The config without a `gridlock.toml`.
   public static let defaults: Config = {
@@ -40,6 +46,11 @@ public struct Config: Sendable, Equatable {
       fatalError("the built-in defaults are invalid: \(error)")
     }
   }()
+
+  /// `true` when Gridlock manages windows of `bundleID`.
+  public func manages(_ bundleID: String) -> Bool {
+    (managedApps?.contains(bundleID) ?? true) && !ignoredApps.contains(bundleID)
+  }
 
   /// The base layout of the workspace `name`: its `[[workspace]]` layout, else `layout`.
   public func baseLayout(of name: String) -> Layout {
@@ -75,9 +86,12 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   var top = TableReader(table: root, context: "gridlock.toml")
   let gap = try top.number("gap", default: 8, range: 0...200)
   let headerHeight = try top.number("header-height", default: 24, range: 0...200)
+  let roundedCorners = try top.bool("rounded-corners") ?? true
+  let cornerFill = try top.bool("corner-fill") ?? false
   let layout = try top.layout("layout") ?? defaultLayout
   let perDisplay = try top.integer("workspaces-per-display", default: 3, range: 1...9)
   let managedApps = try top.strings("managed-apps")
+  let ignoredApps = try top.strings("ignored-apps") ?? []
   let keys = try top.stringTable("keys")
   let workspaceTables = try top.tables("workspace")
   let ruleTables = try top.tables("rule")
@@ -115,7 +129,8 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   return Config(
     settings: FrameSettings(gap: gap, headerHeight: headerHeight), layout: layout,
     workspacesPerDisplay: perDisplay, workspaces: workspaces, rules: rules, keymap: keymap,
-    managedApps: managedApps)
+    managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners, cornerFill: cornerFill
+  )
 }
 
 /// The parsed `defaultLayoutSource`.

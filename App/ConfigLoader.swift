@@ -69,6 +69,20 @@ final class ConfigLoader {
     }
   }
 
+  /// Sets a top-level key in the file, for menu settings. Makes the file from the template first
+  /// when it does not exist. The caller reloads.
+  func set(_ key: String, to value: String) {
+    createTemplateIfMissing()
+    do {
+      let text = try String(contentsOf: Self.url, encoding: .utf8)
+      try settingTopLevelKey(text, key: key, value: value).write(
+        to: Self.url, atomically: true, encoding: .utf8)
+      gridlockLog("config: menu set \(key) = \(value)")
+    } catch {
+      gridlockLog("config: cannot write \(key) to \(Self.url.path): \(error)")
+    }
+  }
+
   private func poll() {
     let date = modificationDate()
     guard date != modified else {
@@ -110,12 +124,15 @@ final class ConfigLoader {
     # Gridlock config. Gridlock reloads this file when you save it.
     # An invalid file keeps the last valid config; the menu shows the error.
 
-    gap = 8
+    gap = 8                                   # points between cells and at the display edge
     header-height = 24
+    rounded-corners = true                    # false: square headers and tabs
+    corner-fill = false                       # true: fill window corners with their colour (Screen Recording)
     # Layout DSL: h(...) splits left to right, v(...) top to bottom. Ratios are optional.
     layout = "\(defaultLayoutSource)"
     workspaces-per-display = 3
-    # managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps (restart to apply)
+    # managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps
+    # ignored-apps = ["net.whatsapp.WhatsApp"] # never manage these apps
 
     # [[workspace]]                           # named workspaces replace the generated ones
     # name = "dev"

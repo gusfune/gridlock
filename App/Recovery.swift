@@ -12,6 +12,8 @@ struct ManagedWindow {
   let pid: Int32
   let info: WindowInfo
   let cell: CellRef
+  /// The centre of `cell` as a display fraction.
+  let center: CGPoint?
 }
 
 /// Reads and writes `~/Library/Application Support/Gridlock/state.json` (PLAN.md "State ownership").
@@ -85,7 +87,7 @@ final class StateStore {
       let order = windows.filter { $0.pid == window.pid && $0.id < window.id }.count
       return RestoreHint(
         window: window.id, pid: window.pid, processStart: start, bundleID: window.info.bundleID,
-        title: window.info.title, order: order, cell: window.cell)
+        title: window.info.title, order: order, cell: window.cell, center: window.center)
     }
     let liveIDs = Set(next.map(\.window))
     let quit = liveHints.filter {
@@ -97,7 +99,7 @@ final class StateStore {
   }
 
   /// The cell for a window that appears, from the hints of earlier runs. A matched hint is used up.
-  func takeHint(for snapshot: WindowSnapshot, order: Int) -> CellRef? {
+  func takeHint(for snapshot: WindowSnapshot, order: Int) -> RestoreTarget? {
     let identity = WindowIdentity(
       id: snapshot.info.id, pid: snapshot.pid, processStart: processStart(of: snapshot.pid),
       bundleID: snapshot.info.bundleID, title: snapshot.info.title, order: order)
@@ -108,7 +110,7 @@ final class StateStore {
     gridlockLog(
       "state: restore hint puts \(hint.bundleID) window \(snapshot.info.id) in \(hint.cell.workspace)/\(hint.cell.cell)"
     )
-    return hint.cell
+    return RestoreTarget(cell: hint.cell, center: hint.center)
   }
 
   private func processStart(of pid: Int32) -> Double? {

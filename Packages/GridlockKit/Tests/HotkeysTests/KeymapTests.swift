@@ -88,6 +88,8 @@ struct KeymapTests {
     #expect(parseCommand("focus:sideways") == nil)
     #expect(parseCommand("dump") == nil)
     #expect(parseCommand("float:toggle") == .event(.toggleFloat))
+    #expect(parseCommand("tabs:toggle") == .event(.toggleTabs))
+    #expect(parseCommand("cell:remove") == .event(.removeCell))
     #expect(parseCommand("config:reload") == .reload)
     #expect(parseCommand("config:other") == nil)
   }

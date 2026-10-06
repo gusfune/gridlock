@@ -16,6 +16,9 @@ public final class WindowTracker: NSObject {
   public static let settleDelay = Duration.milliseconds(300)
   /// The wait before a second existence check after a destroy event. See `handle`.
   public static let destroyRecheckDelay = Duration.milliseconds(600)
+  /// How often and how long to retry the AX subscription of an app that is still launching.
+  public static let subscribeRetryDelay = Duration.milliseconds(500)
+  public static let subscribeAttempts = 40
 
   private let engine: Engine
   private let backend: AXWindowBackend
@@ -71,7 +74,7 @@ public final class WindowTracker: NSObject {
 
   // MARK: Apps
 
-  private func observe(_ app: NSRunningApplication) {
+  private func observe(_ app: NSRunningApplication, isNearPosition: Bool = false) {
     let pid = app.processIdentifier
     guard observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier else {
       return
@@ -88,11 +91,58 @@ public final class WindowTracker: NSObject {
       return
     }
     observers[pid] = observer
-    scan(pid: pid, bundleID: bundleID)
+    scan(pid: pid, bundleID: bundleID, isNearPosition: isNearPosition)
+    if !observer.isSubscribed {
+      retrySubscribe(observer, name: app.localizedName ?? bundleID, bundleID: bundleID)
+    }
+  }
+
+  /// Retries the subscription of a launching app until AX accepts it, then scans for the windows the
+  /// app opened in the meantime. Without this, a new app never reports its windows.
+  private func retrySubscribe(_ observer: AppObserver, name: String, bundleID: String) {
+    Task { @MainActor [weak self] in
+      for _ in 0..<Self.subscribeAttempts {
+        try? await Task.sleep(for: Self.subscribeRetryDelay)
+        // The app quit or was released, and a new observer may replace this one.
+        guard let self, self.observers[observer.pid] === observer else {
+          return
+        }
+        if observer.subscribe() {
+          self.log("tracker: observing \(name) after launch")
+          self.scan(pid: observer.pid, bundleID: bundleID)
+          return
+        }
+      }
+      self?.log("tracker: \(name) refused window notifications")
+    }
+  }
+
+  /// Finds windows of `app` that Gridlock missed: windows that were not on screen at launch, or all
+  /// windows of an app that just became managed. Found windows go to the cell closest to them.
+  public func rescan(_ app: NSRunningApplication) {
+    guard app.activationPolicy == .regular else {
+      return
+    }
+    if let observer = observers[app.processIdentifier] {
+      // An app that refused the subscription at launch (Preview with no window) may accept it now.
+      if !observer.isSubscribed, observer.subscribe() {
+        log("tracker: observing \(app.localizedName ?? "app") after activation")
+      }
+      scan(pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "", isNearPosition: true)
+    } else {
+      observe(app, isNearPosition: true)
+    }
+  }
+
+  /// Stops observing `app` and releases its windows from the grid.
+  public func release(_ app: NSRunningApplication) {
+    let pid = app.processIdentifier
+    observers.removeValue(forKey: pid)?.stop()
+    engine.release(pid: pid)
   }
 
   /// Reports the existing windows of an app, then its focused window.
-  private func scan(pid: Int32, bundleID: String) {
+  private func scan(pid: Int32, bundleID: String, isNearPosition: Bool = false) {
     let app = AXElement.application(pid: pid)
     backend.executor(for: pid).run(
       { (app.windows.compactMap(WindowRead.init), app.focusedWindow.flatMap(WindowRead.init)) },
@@ -101,10 +151,14 @@ public final class WindowTracker: NSObject {
           return
         }
         // Window IDs grow, so ID order is creation order, which restore hints match on.
-        for read in windows.sorted(by: { $0.id < $1.id }) {
-          self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
+        for read in windows.sorted(by: { $0.id < $1.id })
+        where !self.isFloatingLevel(read, bundleID: bundleID) {
+          self.engine.windowAppeared(
+            self.snapshot(read, pid: pid, bundleID: bundleID), isNearPosition: isNearPosition)
         }
-        if let focused, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+        if let focused, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          !self.isFloatingLevel(focused, bundleID: bundleID)
+        {
           self.engine.windowFocused(self.snapshot(focused, pid: pid, bundleID: bundleID))
         }
       })
@@ -141,6 +195,9 @@ public final class WindowTracker: NSObject {
         }
         Task { @MainActor in
           try? await Task.sleep(for: Self.settleDelay)
+          guard !self.isFloatingLevel(read, bundleID: bundleID) else {
+            return
+          }
           self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
         }
       }
@@ -162,7 +219,8 @@ public final class WindowTracker: NSObject {
         })
     case .focusedWindowChanged:
       read(element, pid: pid) { [weak self] read in
-        guard let self else {
+        // Focus places an unknown window, so a picture-in-picture window must stop here too.
+        guard let self, !self.isFloatingLevel(read, bundleID: bundleID) else {
           return
         }
         self.engine.windowFocused(self.snapshot(read, pid: pid, bundleID: bundleID))
@@ -204,6 +262,21 @@ public final class WindowTracker: NSObject {
   }
 
   /// Registers the element with the backend and builds the engine input.
+  /// A window above the normal layer (Chrome's picture-in-picture, for example) stays above every
+  /// cell, so it cannot share a cell as a tab. Gridlock leaves it alone.
+  private var loggedFloatingWindows: Set<WindowID> = []
+
+  private func isFloatingLevel(_ read: WindowRead, bundleID: String) -> Bool {
+    guard isAboveNormalLayer(read.id) else {
+      return false
+    }
+    // Each activation rescans the app, so the log names a window only once.
+    if loggedFloatingWindows.insert(read.id).inserted {
+      log("tracker: \(bundleID) window \(read.id) is above the normal layer, not managed")
+    }
+    return true
+  }
+
   private func snapshot(_ read: WindowRead, pid: Int32, bundleID: String) -> WindowSnapshot {
     backend.register(read.element, id: read.id, pid: pid)
     let info = WindowInfo(

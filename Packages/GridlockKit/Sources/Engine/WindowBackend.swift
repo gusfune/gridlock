@@ -26,8 +26,6 @@ public protocol WindowBackend: AnyObject {
   /// Reads where the close, minimize, and zoom buttons sit, relative to the window origin.
   /// Reports `nil` when the window has no such buttons or is gone.
   func readTitleBarButtons(of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
-  /// Presses the close button of the window, as a click on it would. The app can ask to save first.
-  func close(_ window: WindowID)
 }
 
 /// The frame of a window and whether it is in native full screen.

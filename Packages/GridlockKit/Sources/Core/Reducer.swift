@@ -7,7 +7,7 @@ import CoreGraphics
 /// An OS event or a user command.
 public enum Event: Sendable, Hashable {
   /// A window was first seen. `restoreHint` is a manual assignment restored from `state.json`.
-  case windowAppeared(WindowInfo, restoreHint: CellRef? = nil)
+  case windowAppeared(WindowInfo, restoreHint: RestoreTarget? = nil)
   case windowGone(WindowID)
   /// The OS focused a window. A managed window becomes the active tab and its cell gets focus.
   case windowFocused(WindowID)
@@ -36,6 +36,20 @@ public enum Event: Sendable, Hashable {
   case split(Axis)
   /// Expand or zoom the focused cell. The same command again toggles back.
   case expand(ExpandMode)
+  /// Turns tabs on or off for the focused cell. A cell with tabs on takes new windows as tabs.
+  case toggleTabs
+  /// Removes the focused cell when it is empty and not the last cell. Its neighbours take its space.
+  case removeCell
+  /// Sets the ratios of the top split of a workspace. Ignored unless there is one ratio per part,
+  /// each above 0, with a sum of 1.
+  case setRatios(workspace: String, ratios: [Double])
+  /// Grows a cell so its window area is at least `width` by `height`, such as the smallest size its
+  /// window accepts. The other parts of the nearest split on each axis give up the space in
+  /// proportion. A cell takes at most `State.maxFitShare` of a split.
+  case fitCell(CellRef, width: Double, height: Double)
+  /// Removes every empty cell that is not the last cell of its workspace. Sent once after start, when
+  /// the windows of the last session are back, so cells they no longer fill go away.
+  case removeEmptyCells
   /// Shows a workspace on its display and focuses its entry cell. The workspace it replaces hides.
   case activateWorkspace(String)
   /// Sends the active tab of the focused cell to the entry cell of another workspace. Focus stays.
@@ -51,7 +65,8 @@ public enum Event: Sendable, Hashable {
   case toggleFloat
   /// The config changed (hot reload). `workspaces` replace the current ones and come with empty
   /// cells. Windows keep their cell when the workspace and cell still exist. Otherwise they move as
-  /// tabs to the first cell of the same workspace, or to the first workspace of the same display.
+  /// tabs to the cell closest to where their cell was, in the same workspace, or in the first
+  /// workspace of the same display.
   case reconfigure(FrameSettings, workspaces: [Workspace], rules: [Rule])
 }
 
@@ -73,7 +88,10 @@ public enum Effect: Sendable, Equatable {
 /// Applies `event` to `state`.
 ///
 /// Assignment precedence: restore hint, then rule, then the focused cell. Rules apply only when a
-/// window is first seen, so a known window never moves back to its rule cell. Commands other than
+/// window is first seen, so a known window never moves back to its rule cell. A hint or a rule
+/// stacks the window as a tab. Without one, the window takes the focused cell when the cell is
+/// empty or has tabs on. Otherwise the focused cell splits along its longer side, and the window
+/// takes the new half. Commands other than
 /// `expand` collapse an expanded cell first.
 ///
 /// - Parameters:
@@ -117,6 +135,20 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.split(axis)
   case .expand(let mode):
     raises = next.toggleExpand(mode)
+  case .toggleTabs:
+    next.toggleTabs()
+  case .removeCell:
+    next.removeCell()
+  case .setRatios(let workspace, let ratios):
+    next.setRatios(workspace, ratios)
+  case .fitCell(let ref, let width, let height):
+    next.fitCell(ref, width: width, height: height)
+  case .removeEmptyCells:
+    for workspace in next.workspaces {
+      for cell in workspace.layout.cellIDs {
+        next.removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
+      }
+    }
   case .activateWorkspace(let name):
     raises = next.activateWorkspace(name)
   case .moveToWorkspace(let name):
@@ -129,6 +161,9 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.toggleFloat()
   case .reconfigure(let settings, let workspaces, let rules):
     next.reconfigure(settings, workspaces: workspaces, rules: rules)
+  }
+  if event.removesEmptiedCells {
+    next.removeEmptiedCells(since: state)
   }
 
   return (next, diff(scene(of: state), scene(of: next)) + raises.map(Effect.raise))
@@ -144,20 +179,25 @@ public func initialEffects(for state: State) -> [Effect] {
 // MARK: - Event handlers
 
 extension State {
-  fileprivate mutating func place(_ info: WindowInfo, restoreHint: CellRef?) -> [WindowID] {
+  fileprivate mutating func place(_ info: WindowInfo, restoreHint: RestoreTarget?) -> [WindowID] {
     guard info.isManageable, cell(of: info.id) == nil else {
       return []
     }
     let rule = matchRule(rules, bundleID: info.bundleID, title: info.title)
-    let hinted = restoreHint.flatMap(existing)
+    // A hint whose cell is gone goes to the closest cell where that cell was.
+    let hinted = restoreHint.flatMap { hint in
+      existing(hint.cell) ?? hint.center.flatMap { closestCell(in: hint.cell.workspace, to: $0) }
+    }
     if hinted == nil, rule == .float {
       return []
     }
-    guard let target = hinted ?? rule.flatMap(ruleCell) ?? focus else {
+    let explicit = hinted ?? rule.flatMap(ruleCell)
+    let fallback = explicit == nil ? focus.map { cellForNewWindow($0) } : nil
+    guard let target = explicit ?? fallback else {
       return []
     }
     update(target) { $0.append(info.id) }
-    if focus == nil {
+    if focus == nil || (explicit == nil && target != focus) {
       focus = target
     }
     return isActive(target.workspace) ? [info.id] : []
@@ -274,22 +314,9 @@ extension State {
   }
 
   fileprivate mutating func split(_ axis: Axis) -> [WindowID] {
-    guard let source = focus, let index = workspaceIndex(source.workspace) else {
+    guard let source = focus, let target = splitCell(source, axis: axis) else {
       return []
     }
-    collapse(source.workspace)
-    let layout = workspaces[index].layout
-    let existing = Set(layout.cellIDs)
-    let newID = (2...).lazy.map { "\(source.cell)-\($0)" }.first { !existing.contains($0) }!
-    let name = layout.name(of: source.cell) ?? source.cell
-    workspaces[index].layout = layout.replacingCell(
-      source.cell,
-      with: .split(
-        axis: axis, ratios: [0.5, 0.5],
-        children: [.cell(id: source.cell, name: name), .cell(id: newID, name: newID)]))
-    workspaces[index].cells[newID] = CellContents()
-
-    let target = CellRef(workspace: source.workspace, cell: newID)
     focus = target
     guard let window = contents(of: source)?.active else {
       return []
@@ -297,6 +324,105 @@ extension State {
     update(source) { $0.remove(window) }
     update(target) { $0.append(window) }
     return [window]
+  }
+
+  fileprivate mutating func setRatios(_ workspace: String, _ ratios: [Double]) {
+    guard let index = workspaceIndex(workspace),
+      case .split(let axis, _, let children) = workspaces[index].layout,
+      ratios.count == children.count, ratios.allSatisfy({ $0 > 0 }),
+      abs(ratios.reduce(0, +) - 1) < 0.001
+    else {
+      return
+    }
+    collapse(workspace)
+    workspaces[index].layout = .split(axis: axis, ratios: ratios, children: children)
+  }
+
+  /// The biggest share of a split that `fitCell` gives one part, so its neighbours stay usable.
+  static let maxFitShare = 0.9
+
+  fileprivate mutating func fitCell(_ ref: CellRef, width: Double, height: Double) {
+    guard let index = workspaceIndex(ref.workspace), let frames = frames(of: workspaces[index]),
+      let window = frames.cells[ref.cell]?.window, let path = frames.ancestors[ref.cell]
+    else {
+      return
+    }
+    let needs: [(Axis, Double)] = [
+      (.horizontal, width - Double(window.width)), (.vertical, height - Double(window.height)),
+    ]
+    for (axis, extra) in needs where extra > 0 {
+      guard let split = path.last(where: { $0.axis == axis })?.frame else {
+        continue
+      }
+      let extent = Double(axis == .horizontal ? split.width : split.height)
+      let gap = Double(settings.gap)
+      let layout = workspaces[index].layout.adjustingRatios(around: ref.cell, axis: axis) { ratios, child in
+        let available = extent - gap * Double(ratios.count - 1)
+        // One extra point covers the rounding of split edges to whole points.
+        let share = min((ratios[child] * available + extra + 1) / available, Self.maxFitShare)
+        guard share > ratios[child] else {
+          return ratios
+        }
+        let scale = (1 - share) / (1 - ratios[child])
+        return ratios.indices.map { $0 == child ? share : ratios[$0] * scale }
+      }
+      if let layout {
+        collapse(ref.workspace)
+        workspaces[index].layout = layout
+      }
+    }
+  }
+
+  fileprivate mutating func toggleTabs() {
+    guard let ref = focus, let index = workspaceIndex(ref.workspace) else {
+      return
+    }
+    if workspaces[index].tabbedCells.remove(ref.cell) == nil {
+      workspaces[index].tabbedCells.insert(ref.cell)
+    }
+  }
+
+  /// Focus moves to a neighbour of the removed cell, so the next command has a cell to act on.
+  fileprivate mutating func removeCell() {
+    if let ref = focus {
+      removeEmptyCell(ref)
+    }
+  }
+
+  /// Removes `ref` when it is empty and not the last cell of its workspace. Its neighbours take its
+  /// space. When it had focus, focus goes to a neighbour.
+  fileprivate mutating func removeEmptyCell(_ ref: CellRef) {
+    guard let index = workspaceIndex(ref.workspace),
+      contents(of: ref)?.windows.isEmpty == true,
+      let layout = workspaces[index].layout.removingCell(ref.cell)
+    else {
+      return
+    }
+    let neighbour = frames(of: workspaces[index]).flatMap { frames in
+      [Direction.left, .up, .right, .down].lazy.compactMap { frames.neighbour(of: ref.cell, toward: $0) }
+        .first
+    }
+    collapse(ref.workspace)
+    workspaces[index].layout = layout
+    workspaces[index].cells[ref.cell] = nil
+    workspaces[index].tabbedCells.remove(ref.cell)
+    if workspaces[index].lastFocus == ref.cell {
+      workspaces[index].lastFocus = nil
+    }
+    if focus == ref {
+      focus = CellRef(workspace: ref.workspace, cell: neighbour ?? layout.cellIDs[0])
+    }
+  }
+
+  /// Removes the cells that held windows in `previous` and hold none now, so the grid has no empty
+  /// slots. A cell that was already empty (a new split) stays.
+  fileprivate mutating func removeEmptiedCells(since previous: State) {
+    for workspace in previous.workspaces {
+      for (cell, contents) in workspace.cells.sorted(by: { $0.key < $1.key }) where !contents.windows.isEmpty
+      {
+        removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
+      }
+    }
   }
 
   fileprivate mutating func toggleExpand(_ mode: ExpandMode) -> [WindowID] {
@@ -408,6 +534,13 @@ extension State {
       return
     }
     let old = workspaces
+    let oldCenters = Dictionary(
+      uniqueKeysWithValues: old.flatMap { workspace in
+        workspace.layout.cellIDs.compactMap { id in
+          let ref = CellRef(workspace: workspace.name, cell: id)
+          return relativeCenter(of: ref).map { (ref, $0) }
+        }
+      })
     let previousFocus = focus
     self.settings = settings
     self.rules = rules
@@ -426,8 +559,12 @@ extension State {
         guard let contents = workspace.cells[id], !contents.windows.isEmpty else {
           continue
         }
-        let cell = sameName != nil && layout.name(of: id) != nil ? id : layout.cellIDs[0]
-        update(CellRef(workspace: workspaces[index].name, cell: cell)) { $0.merge(contents) }
+        let name = workspaces[index].name
+        let kept = sameName != nil && layout.name(of: id) != nil ? CellRef(workspace: name, cell: id) : nil
+        let closest = oldCenters[CellRef(workspace: workspace.name, cell: id)].flatMap {
+          closestCell(in: name, to: $0)
+        }
+        update(kept ?? closest ?? CellRef(workspace: name, cell: layout.cellIDs[0])) { $0.merge(contents) }
       }
     }
     chooseActiveWorkspaces(primary: orderedDisplays.first?.id)
@@ -463,6 +600,39 @@ extension State {
       return nil
     }
     return CellRef(workspace: ref.workspace, cell: id)
+  }
+
+  /// The cell for a new window with no hint and no rule: `focused` when it is empty or has tabs on,
+  /// else a new half of `focused`, split along its longer side.
+  private mutating func cellForNewWindow(_ focused: CellRef) -> CellRef {
+    guard let index = workspaceIndex(focused.workspace), let contents = contents(of: focused),
+      !contents.windows.isEmpty, !workspaces[index].tabbedCells.contains(focused.cell),
+      let frame = frames(of: workspaces[index])?.cells[focused.cell]?.cell
+    else {
+      return focused
+    }
+    return splitCell(focused, axis: frame.width >= frame.height ? .horizontal : .vertical) ?? focused
+  }
+
+  /// Splits `source` in two equal halves. `source` keeps its ID, contents, and tab setting.
+  ///
+  /// - Returns: The new, empty half.
+  private mutating func splitCell(_ source: CellRef, axis: Axis) -> CellRef? {
+    guard let index = workspaceIndex(source.workspace) else {
+      return nil
+    }
+    collapse(source.workspace)
+    let layout = workspaces[index].layout
+    let existing = Set(layout.cellIDs)
+    let newID = (2...).lazy.map { "\(source.cell)-\($0)" }.first { !existing.contains($0) }!
+    let name = layout.name(of: source.cell) ?? source.cell
+    workspaces[index].layout = layout.replacingCell(
+      source.cell,
+      with: .split(
+        axis: axis, ratios: [0.5, 0.5],
+        children: [.cell(id: source.cell, name: name), .cell(id: newID, name: newID)]))
+    workspaces[index].cells[newID] = CellContents()
+    return CellRef(workspace: source.workspace, cell: newID)
   }
 
   /// Returns `ref` when that cell exists.
@@ -621,5 +791,19 @@ private func placementEffect(_ window: WindowID, _ placement: WindowPlacement) -
   case .visible(let frame): .setFrame(window, frame)
   case .parked(let frame, let restore): .park(window, frame, restore: restore)
   case .minimized(let restore): .minimize(window, restore: restore)
+  }
+}
+
+extension Event {
+  /// Whether a cell that loses its last window to this event goes away. A floated window comes back
+  /// to its cell, and a split, a reload, or a display change does not take windows away.
+  fileprivate var removesEmptiedCells: Bool {
+    switch self {
+    case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .fitCell,
+      .removeEmptyCells:
+      false
+    default:
+      true
+    }
   }
 }

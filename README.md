@@ -1,6 +1,8 @@
 # Gridlock
 
-Gridlock is a tiling window manager for macOS 14 and later. You define a fixed grid of cells for each workspace. Rules send each app to its home cell. A cell with more than one window shows its windows as tabs in a header above the cell. The grid keeps its shape when windows open and close, and a window that moves out of its cell snaps back.
+Gridlock is a tiling window manager for macOS 14 and later. You define a fixed grid of cells for each workspace. Rules send each app to its home cell. A cell with more than one window shows its windows as tabs in a header above the cell. A window that moves out of its cell snaps back.
+
+A new window with no rule goes to the focused cell when that cell is empty or has tabs on. Otherwise the focused cell splits in two along its longer side, and the new window takes the new half. A rule, a restore, or a drag always stacks the window as a tab.
 
 Gridlock uses only the public Accessibility API and one private call to read window IDs. It does not need System Integrity Protection changes.
 
@@ -42,13 +44,19 @@ The setup checks are:
 
 Each cell has a header. The header shows these controls from left to right:
 
-- Close, minimize, and zoom for the active window. Minimize shows the next tab and keeps the window in the cell as a background tab. It is off when the cell has one tab. Zoom expands the cell to the full display, and a second click returns it.
 - The tabs. Click a tab to show its window. Drag a tab onto another cell to move the window there.
-- Split and expand controls for the cell.
+- An orange alert when the window is bigger than its cell, because the app sets a minimum size. Click the alert to grow the cell to that size. The other cells on the same split give up the space. A cell takes at most 90% of a split.
+- The tabs toggle, then split and expand controls for the cell. With tabs on, new windows stack in the cell as tabs.
+- Remove cell, on an empty cell that is not the last cell of its workspace. The neighbouring cells take its space. A cell also goes away by itself when its last window closes or moves out, so the grid has no empty slots. A new split stays empty until a window goes in. A floated window keeps its cell. A few seconds after Gridlock starts, it also removes cells that no window of the last session came back to.
+- Header style. Choose an opaque or a transparent background and a tint for this header: a colour, black, or a rainbow, gold, or silver band that moves along the header (it stands still when Reduce Motion is on). Gridlock keeps the choice per cell.
+
+Hover over a control to see its label.
 
 Drag the header background onto another cell to swap the two cells. Drag a window by its title bar onto another cell to move it there.
 
-Gridlock covers the macOS close, minimize, and zoom buttons of managed windows. A click on them does nothing, and the pointer shows "not allowed". Use the header controls. Keyboard shortcuts such as Cmd-W still work.
+Gridlock covers the macOS close, minimize, and zoom buttons of managed windows. The cover has the colour of the window's title bar when Gridlock has the Screen Recording permission. Hover shows a lock. Click the lock to uncover the buttons for 15 seconds. Keyboard shortcuts such as Cmd-W and Cmd-M still work.
+
+Gridlock manages all regular apps by default. To stop or start managing an app, make it the frontmost app, open the Gridlock menu, and click "Manage <app>". The change applies at once. Windows of a newly managed app go to the cell closest to where they are. An app that had windows off screen when Gridlock started joins the grid when you activate it. Windows that stay above other windows, such as Chrome picture-in-picture or an always-on-top window, are never managed.
 
 The default keys follow the Magnet chords. If Magnet runs at the same time, disable its shortcuts, because both apps react to the same keys.
 
@@ -75,9 +83,12 @@ The config is `~/.config/gridlock/gridlock.toml`. "Open config" in the menu make
 ```toml
 gap = 8
 header-height = 24
+rounded-corners = true
+corner-fill = false
 layout = "h(0.6, cell:main, cell:side)"   # h splits left to right, v top to bottom
 workspaces-per-display = 3
-# managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps; restart to apply
+# managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps
+# ignored-apps = ["net.whatsapp.WhatsApp"] # never manage these apps
 
 [[workspace]]
 name = "dev"
@@ -97,7 +108,7 @@ float = true
 "ctrl+cmd+z" = "expand:zoom"
 ```
 
-A rule can also set `title` (a regular expression) and `workspace`. Splits that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
+A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. The menu has a Gap submenu and toggles for Rounded corners and Fill window corners. They write these keys to the file. "Debug: show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:1, 3:2, 2:1, or 3:1) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
 
 ## Recovery
 
@@ -116,7 +127,7 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in the me
 
 - Hidden tabs and the windows of inactive workspaces still show in Mission Control and in Cmd-Tab.
 - Some apps show native tabs as separate windows. Gridlock follows the tab that is onscreen, but some apps confuse this.
-- Restore after an app relaunch matches windows by title and creation order. It is best effort. A window can go to the wrong cell when titles repeat.
+- Restore after an app relaunch matches windows by title and creation order. It is best effort. A window can go to the wrong cell when titles repeat. When the saved cell no longer exists, the window goes to the cell closest to where that cell was. A config reload does the same for windows of removed cells.
 - Apps that draw their own title bar get no button block, because they have no macOS buttons for Gridlock to find.
 - Native full-screen windows are not tiled.
 

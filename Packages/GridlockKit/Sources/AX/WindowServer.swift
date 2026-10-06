@@ -24,6 +24,13 @@ public func windowExists(_ id: CGWindowID) -> Bool {
   !windowInfo(options: [.optionIncludingWindow], relativeTo: id).isEmpty
 }
 
+/// Returns `true` when the window sits above the normal window layer: picture-in-picture, a
+/// floating panel, or an always-on-top window. `false` when the window server does not know it.
+public func isAboveNormalLayer(_ id: CGWindowID) -> Bool {
+  let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] ?? []
+  return list.contains { ($0[kCGWindowLayer as String] as? Int ?? 0) > 0 }
+}
+
 private func windowInfo(
   options: CGWindowListOption,
   relativeTo id: CGWindowID,

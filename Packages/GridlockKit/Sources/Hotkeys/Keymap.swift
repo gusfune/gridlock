@@ -59,6 +59,10 @@ private func parseEvent(_ text: String) -> Event? {
     return .moveToDisplay(-1)
   case ("float", "toggle"):
     return .toggleFloat
+  case ("tabs", "toggle"):
+    return .toggleTabs
+  case ("cell", "remove"):
+    return .removeCell
   default:
     return nil
   }

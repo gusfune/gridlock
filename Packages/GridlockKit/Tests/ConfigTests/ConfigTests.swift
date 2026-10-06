@@ -198,6 +198,23 @@ struct WorkspacePlanTests {
     #expect(try parseLayout(overrides["1"]!.layout) == state.workspaces[0].layout)
     #expect(overrides["1"]!.base == "h(0.6, cell:main, cell:side)")
   }
+
+  @Test("tab toggles save with the layout and come back in the plan")
+  func savedTabs() throws {
+    let config = try parseConfig("")
+    let state = reduce(
+      State(
+        settings: config.settings, displays: [main],
+        workspaces: planWorkspaces(config, displays: [main], overrides: [:]).workspaces, rules: []),
+      .toggleTabs
+    ).0
+    let overrides = layoutOverrides(of: state, config: config)
+    #expect(overrides["1"]?.tabs == ["main"])
+    #expect(overrides["1"]?.layout == config.layout.dsl)
+    let plan = planWorkspaces(config, displays: [main], overrides: overrides)
+    #expect(plan.workspaces[0].tabbedCells == ["main"])
+    #expect(plan.workspaces[1].tabbedCells.isEmpty)
+  }
 }
 
 @Suite("Restore hints")
@@ -263,5 +280,50 @@ struct RestoreHintTests {
     full.layoutOverrides = ["1": StoredLayout(base: "a", layout: "b")]
     full.activeWorkspaces = ["2", "1"]
     #expect(try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(full)) == full)
+  }
+}
+
+@Suite("settingTopLevelKey")
+struct TomlEditTests {
+  @Test("a string array round-trips through the parser, and ignored apps are not managed")
+  func ignoredApps() throws {
+    let value = tomlStringArray(["net.whatsapp.WhatsApp", "odd\"name"])
+    let config = try parseConfig(settingTopLevelKey("", key: "ignored-apps", value: value))
+    #expect(config.ignoredApps == ["net.whatsapp.WhatsApp", "odd\"name"])
+    #expect(!config.manages("net.whatsapp.WhatsApp"))
+    #expect(config.manages("com.apple.TextEdit"))
+  }
+
+  @Test("a ratio change of the base layout carries into saved edits")
+  func rebase() throws {
+    let old = try parseLayout("h(0.6, cell:main, cell:side)")
+    let new = try parseLayout("h(0.75, cell:main, cell:side)")
+    let edited = StoredLayout(base: old.dsl, layout: "h(0.6, cell:main, v(cell:side, cell:side-2))")
+    let other = StoredLayout(base: old.dsl, layout: "v(cell:main, cell:side)")
+    let result = rebasedOverrides(["1": edited, "2": other], from: old, to: new)
+    #expect(
+      result["1"]
+        == StoredLayout(
+          base: new.dsl, layout: try parseLayout("h(0.75, cell:main, v(cell:side, cell:side-2))").dsl))
+    #expect(result["2"] == other)
+    #expect(
+      rebasedOverrides(["1": edited], from: old, to: try parseLayout("v(cell:main, cell:side)"))["1"]
+        == edited)
+  }
+
+  @Test("replaces a top-level key, keeps other lines, and leaves tables alone")
+  func replaces() throws {
+    let text = "# top\ngap = 8   # space\ngapless = 1\n\n[keys]\ngap = 3\n"
+    let edited = settingTopLevelKey(text, key: "gap", value: "4")
+    #expect(edited == "# top\ngap = 4\ngapless = 1\n\n[keys]\ngap = 3\n")
+  }
+
+  @Test("adds a missing key at the start, and the result parses")
+  func adds() throws {
+    let text = "header-height = 24\n\n[[rule]]\napp = \"a\"\nfloat = true\n"
+    let edited = settingTopLevelKey(text, key: "rounded-corners", value: "false")
+    #expect(edited.hasPrefix("rounded-corners = false\nheader-height = 24\n"))
+    #expect(try parseConfig(edited).roundedCorners == false)
+    #expect(try parseConfig("").roundedCorners)
   }
 }
