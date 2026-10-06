@@ -140,7 +140,7 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in the me
 | `make test` | Unit tests of `Packages/GridlockKit` |
 | `make integration` | End-to-end checks with TextEdit and Finder. Do not touch the mouse while they run. |
 | `make format` | swift-format |
-| `make release VERSION=x.y.z` | Signed and notarized zip, and the cask, in `.build/release` |
+| `make release VERSION=x.y.z` | Signed and notarized zip, and the cask, in `.build/release`. A pre-release such as `1.0.0-beta.1` shows as "1.0.0 Beta 1" in About. |
 
 `make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile). A `v*` tag on GitHub runs the same release in CI. `.github/workflows/ci.yml` lists the secrets.
 
