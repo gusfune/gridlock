@@ -142,6 +142,6 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in the me
 | `make format` | swift-format |
 | `make release VERSION=x.y.z` | Signed and notarized zip, and the cask, in `.build/release`. A pre-release such as `1.0.0-beta.1` shows as "1.0.0 Beta 1" in About. |
 
-`make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile). A `v*` tag on GitHub runs the same release in CI. `.github/workflows/ci.yml` lists the secrets.
+`make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile).
 
 `PLAN.md` has the design and the milestone notes.
