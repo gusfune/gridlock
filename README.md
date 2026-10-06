@@ -15,14 +15,7 @@ Gridlock uses only the public Accessibility API and one private call to read win
 
 ## Install
 
-With Homebrew:
-
-```sh
-brew tap gusfune/tap
-brew install --cask gridlock
-```
-
-Without Homebrew, download `Gridlock-<version>.zip` from the GitHub releases, unzip it, and move `Gridlock.app` to `/Applications`.
+Download `Gridlock-<version>.zip` from the GitHub releases, unzip it, and move `Gridlock.app` to `/Applications`.
 
 From source (Xcode and XcodeGen are necessary):
 
