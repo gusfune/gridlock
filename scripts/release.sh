@@ -10,7 +10,7 @@
 # Environment:
 #   SIGN_IDENTITY     Code signing identity. Default: "Developer ID Application".
 #   TEAM_ID           Apple team ID of the identity. Required.
-#   NOTARY_PROFILE    notarytool keychain profile . Or the three App Store Connect API key variables:
+#   NOTARY_PROFILE    notarytool keychain profile. Or the three App Store Connect API key variables:
 #   NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID
 #   Without notary credentials the script signs but does not notarize, and says so.
 #
