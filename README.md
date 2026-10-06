@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="App/Assets.xcassets/AboutIcon.imageset/icon-dark.png">
+    <img src="App/Assets.xcassets/AboutIcon.imageset/icon-light.png" alt="Gridlock icon: a grid of parking bays with three cars" width="160" height="160">
+  </picture>
+</p>
+
 # Gridlock
 
 Gridlock is a tiling window manager for macOS 14 and later. You define a fixed grid of cells for each workspace. Rules send each app to its home cell. A cell with more than one window shows its windows as tabs in a header above the cell. A window that moves out of its cell snaps back.
