@@ -43,6 +43,9 @@ final class HeaderOverlay {
   private var activeWindows: [CellRef: WindowID] = [:]
   private var reorderTask: Task<Void, Never>?
   private lazy var dropPanel = makeDropPanel()
+  /// The text in the drop preview, so the panel content is only rebuilt when it changes.
+  private var dropLabel = ""
+  private var dragMonitor: Any?
   private weak var engine: Engine?
   /// `true` fills the corner cut-outs of active windows with the window's own colours.
   var fillsCorners = false {
@@ -58,12 +61,30 @@ final class HeaderOverlay {
       guard isRounded != oldValue else {
         return
       }
-      dropPanel.contentView = dropView()
+      dropPanel.contentView = dropView(label: dropLabel)
       update()
     }
   }
 
   /// Debug mode: each tab shows its window ID, the number the log uses for that window.
+  /// Draws the tints of unfocused headers faint.
+  var fadesUnfocusedTints: Bool {
+    get { styles.fadesUnfocused }
+    set {
+      styles.fadesUnfocused = newValue
+      update()
+    }
+  }
+
+  /// Gives each header with no style a random tint.
+  var hasRandomTints: Bool {
+    get { styles.isRandom }
+    set {
+      styles.isRandom = newValue
+      update()
+    }
+  }
+
   var showsWindowIDs = false {
     didSet {
       if showsWindowIDs != oldValue {
@@ -76,6 +97,7 @@ final class HeaderOverlay {
   init(engine: Engine) {
     self.engine = engine
     allowCursorInBackground()
+    watchDrags()
     sampler.onChange = { [weak self] in self?.update() }
     resampleTimer = Timer.scheduledTimer(withTimeInterval: Self.resampleInterval, repeats: true) {
       [weak self] _ in
@@ -105,10 +127,46 @@ final class HeaderOverlay {
     }
     update(engine.headers)
     if let frame = engine.dropFrame {
+      let label = dropText(engine.dropItem)
+      if label != dropLabel {
+        dropLabel = label
+        dropPanel.contentView = dropView(label: label)
+      }
       dropPanel.setFrame(appKitFrame(frame), display: true)
       dropPanel.orderFront(nil)
     } else {
       dropPanel.orderOut(nil)
+    }
+    if engine.dropItem != nil {
+      NSCursor.closedHand.set()
+    }
+  }
+
+  /// The drop preview text: the app that a window drop puts in the cell, or a swap for a header.
+  private func dropText(_ item: DragItem?) -> String {
+    switch item {
+    case .window(let id):
+      let bundleID = engine?.headers.lazy.flatMap(\.tabs).first { $0.id == id }?.bundleID
+      let name = bundleID.flatMap {
+        NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
+      }
+      return "Lock \(name ?? "window") here"
+    case .cell:
+      return "Swap cells"
+    case nil:
+      return ""
+    }
+  }
+
+  /// Keeps the grabbing hand while a window or a header is dragged. The app under the cursor, or
+  /// the window server during a title-bar drag, sets its own cursor on each move.
+  private func watchDrags() {
+    dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] _ in
+      MainActor.assumeIsolated {
+        if self?.engine?.dropItem != nil {
+          NSCursor.closedHand.set()
+        }
+      }
     }
   }
 
@@ -169,7 +227,7 @@ final class HeaderOverlay {
     entry.host.rootView = HeaderView(
       header: header, isRounded: isRounded, showsWindowIDs: showsWindowIDs,
       style: styles.style(of: header.cell),
-      actions: actions)
+      actions: actions, fadesUnfocused: styles.fadesUnfocused)
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
     order(entry.panel, above: header.activeWindow)
     if isSampling, let window = header.activeWindow {
@@ -316,15 +374,22 @@ final class HeaderOverlay {
     panel.isOpaque = false
     panel.hasShadow = false
     panel.collectionBehavior = [.transient, .fullScreenNone]
-    panel.contentView = dropView()
+    panel.contentView = dropView(label: "")
     return panel
   }
 
-  private func dropView() -> NSView {
+  private func dropView(label: String) -> NSView {
     NSHostingView(
       rootView: RoundedRectangle(cornerRadius: isRounded ? 8 : 0)
         .fill(Color.accentColor.opacity(0.18))
         .stroke(Color.accentColor, lineWidth: 3)
+        .overlay {
+          if !label.isEmpty {
+            Text(label).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+              .padding(.horizontal, 14).padding(.vertical, 8)
+              .background(Capsule().fill(Color.accentColor))
+          }
+        }
         .accessibilityHidden(true))
   }
 
@@ -334,8 +399,10 @@ final class HeaderOverlay {
     let point = cursorLocation()
     if isEnded {
       engine?.dragEnded(item, at: point)
+      NSCursor.arrow.set()
     } else {
       engine?.dragMoved(item, to: point)
+      NSCursor.closedHand.set()
     }
   }
 }
@@ -494,6 +561,8 @@ struct HeaderView: View {
   let showsWindowIDs: Bool
   let style: HeaderStyle
   let actions: HeaderActions
+  /// Draws the tint faint while the cell does not have focus.
+  var fadesUnfocused = false
 
   var body: some View {
     if let header {
@@ -549,7 +618,7 @@ struct HeaderView: View {
       }
       .padding(.horizontal, 4)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(background(isFocused: header.isFocused))
+      .background(background(header))
       .contentShape(Rectangle())
       .gesture(dragGesture(.cell(header.cell)))
       .accessibilityHint("Drag a tab or the header onto another cell")
@@ -557,19 +626,23 @@ struct HeaderView: View {
   }
 
   /// The header background in the cell's style: solid or see-through, with an optional tint.
-  private func background(isFocused: Bool) -> some View {
+  private func background(_ header: Header) -> some View {
     let shape = RoundedRectangle(cornerRadius: isRounded ? 6 : 0)
+    let isFocused = header.isFocused
+    let fade = fadesUnfocused && !isFocused ? 0.3 : 1
+    let app =
+      header.tabs.indices.contains(header.activeIndex) ? header.tabs[header.activeIndex].bundleID : nil
     return ZStack {
       if style.isOpaque {
         shape.fill(Color(nsColor: .windowBackgroundColor))
       } else {
         shape.fill(.regularMaterial)
       }
-      if let tint = style.tintColor {
-        shape.fill(tint.opacity(style.isOpaque ? 0.45 : 0.3))
+      if let tint = style.tintColor(appBundleID: app) {
+        shape.fill(tint.opacity((style.isOpaque ? 0.45 : 0.3) * fade))
       }
       if let colors = style.shimmer {
-        ShimmerFill(colors: colors, shape: shape, opacity: style.isOpaque ? 0.55 : 0.4)
+        ShimmerFill(colors: colors, shape: shape, opacity: (style.isOpaque ? 0.55 : 0.4) * fade)
       }
       shape.stroke(isFocused ? Color.accentColor : .clear, lineWidth: 1.5)
     }
@@ -594,7 +667,7 @@ struct HeaderView: View {
       Section("Tint") {
         ForEach([nil] + HeaderStyle.tints, id: \.self) { (tint: String?) in
           Toggle(
-            tint?.capitalized ?? "None",
+            HeaderStyle.title(of: tint),
             isOn: Binding(
               get: { style.tint == tint },
               set: { _ in
@@ -761,7 +834,10 @@ private struct HoverHighlight: ViewModifier {
         switch phase {
         case .active:
           isHovering = true
-          NSCursor.pointingHand.set()
+          // A drag that starts on a tab keeps the grabbing hand, set by the overlay.
+          if NSEvent.pressedMouseButtons & 1 == 0 {
+            NSCursor.pointingHand.set()
+          }
         case .ended:
           isHovering = false
           NSCursor.arrow.set()

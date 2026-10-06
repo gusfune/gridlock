@@ -351,11 +351,24 @@ final class AppController: NSObject {
   @objc private func showAbout() {
     // A menu-bar app is not active, so the panel would open behind other windows.
     NSApp.activate()
-    NSApp.orderFrontStandardAboutPanel(options: [
-      .credits: NSAttributedString(
-        string: "A tiling window manager for macOS with fixed cells, tabs, and workspaces.",
-        attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
-    ])
+    var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
+    // The asset has a light and a dark variant, so the panel follows the system appearance.
+    if let icon = NSImage(named: "AboutIcon") {
+      options[.applicationIcon] = icon
+    }
+    // CFBundleShortVersionString must be numbers only, so a pre-release label comes from its own key.
+    let info = Bundle.main.infoDictionary ?? [:]
+    if let version = info["CFBundleShortVersionString"] as? String,
+      let label = info["GridlockVersionLabel"] as? String, !label.isEmpty
+    {
+      options[.applicationVersion] = "\(version) \(label)"
+    }
+    NSApp.orderFrontStandardAboutPanel(
+      options: options.merging([
+        .credits: NSAttributedString(
+          string: "A tiling window manager for macOS with fixed cells, tabs, and workspaces.",
+          attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+      ]) { $1 })
   }
 
   private func item(_ title: String, _ action: Selector) -> NSMenuItem {
@@ -472,7 +485,10 @@ final class AppController: NSObject {
     guard case .split(_, let ratios, let children) = workspace.layout, children.count == 2 else {
       return nil
     }
-    let choices: [(String, Double)] = [("1:1", 0.5), ("3:2", 0.6), ("2:1", 0.6667), ("3:1", 0.75)]
+    // Each wide-first ratio also comes reversed, so either part can be the bigger one.
+    let wide: [(Int, Int)] = [(3, 2), (2, 1), (3, 1)]
+    let parts = wide.reversed().map { ($0.1, $0.0) } + [(1, 1)] + wide
+    let choices = parts.map { ("\($0.0):\($0.1)", Double($0.0) / Double($0.0 + $0.1)) }
     let submenu = NSMenu()
     for (title, ratio) in choices {
       let entry = item(title, #selector(setRatio(_:)))
@@ -509,6 +525,22 @@ final class AppController: NSObject {
     UserDefaults.standard.set(isOn, forKey: Self.debugKey)
     overlay?.showsWindowIDs = isOn
     gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
+  }
+
+  @objc private func toggleRandomTints() {
+    guard let overlay else {
+      return
+    }
+    overlay.hasRandomTints.toggle()
+    gridlockLog("gridlock: random tints \(overlay.hasRandomTints ? "on" : "off")")
+  }
+
+  @objc private func toggleFadeTints() {
+    guard let overlay else {
+      return
+    }
+    overlay.fadesUnfocusedTints.toggle()
+    gridlockLog("gridlock: fade unfocused tints \(overlay.fadesUnfocusedTints ? "on" : "off")")
   }
 
   @objc private func toggleRoundedCorners() {
@@ -690,6 +722,12 @@ extension AppController: NSMenuDelegate {
     let fill = item("Fill window corners", #selector(toggleCornerFill))
     fill.state = applied.cornerFill ? .on : .off
     menu.addItem(fill)
+    let random = item("Random tint for new cells", #selector(toggleRandomTints))
+    random.state = overlay?.hasRandomTints == true ? .on : .off
+    menu.addItem(random)
+    let fade = item("Fade tints of unfocused cells", #selector(toggleFadeTints))
+    fade.state = overlay?.fadesUnfocusedTints == true ? .on : .off
+    menu.addItem(fade)
     let debug = item("Debug: show window IDs", #selector(toggleDebug))
     debug.state = UserDefaults.standard.bool(forKey: Self.debugKey) ? .on : .off
     menu.addItem(debug)

@@ -61,6 +61,8 @@ public final class Engine {
   private var dragged: [WindowID: Bool] = [:]
   /// The cell that a drop at the current cursor position goes to.
   public private(set) var dropTarget: CellRef?
+  /// What the user drags now: a window or a header. `nil` when no drag is in progress.
+  public private(set) var dropItem: DragItem?
   /// Displays that show another native desktop (PLAN.md "Native Spaces").
   private var suspended: Set<DisplayID> = []
   /// Displays that show another macOS Space. Gridlock pauses them.
@@ -187,6 +189,7 @@ public final class Engine {
 
   /// Updates the drop preview for a drag at `point` in AX coordinates.
   public func dragMoved(_ item: DragItem, to point: CGPoint) {
+    dropItem = item
     setDropTarget(target(for: item, at: point))
   }
 
@@ -195,6 +198,7 @@ public final class Engine {
   /// - Returns: `true` when the drop changed the state.
   @discardableResult
   public func dragEnded(_ item: DragItem, at point: CGPoint) -> Bool {
+    dropItem = nil
     setDropTarget(nil)
     guard let target = target(for: item, at: point) else {
       return false
@@ -360,6 +364,7 @@ public final class Engine {
     if let cursor {
       let isMove = (dragged[id] ?? true) && report.frame.size.isClose(to: placement.expected.size)
       dragged[id] = isMove
+      dropItem = isMove ? .window(id) : nil
       setDropTarget(isMove ? target(for: .window(id), at: cursor) : nil)
       return
     }
@@ -373,6 +378,7 @@ public final class Engine {
   public func mouseReleased(at point: CGPoint) {
     let windows = dragged
     dragged = [:]
+    dropItem = nil
     setDropTarget(nil)
     for (id, isMove) in windows {
       if isMove, dragEnded(.window(id), at: point) {
@@ -503,6 +509,7 @@ public final class Engine {
   public func restoreAll(completion: @escaping @MainActor () -> Void) {
     isManaging = false
     dragged = [:]
+    dropItem = nil
     dropTarget = nil
     onChange?()
     var pending = hideRecords.count
