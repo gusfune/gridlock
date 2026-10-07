@@ -38,6 +38,7 @@ final class AppController: NSObject {
   private var overlay: HeaderOverlay?
   private var hotkeys: HotkeyCenter?
   private var welcome: WelcomeWindowController?
+  private var settings: SettingsWindowController?
   /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
   /// not start a second engine.
   private var isStarting = false
@@ -255,6 +256,7 @@ final class AppController: NSObject {
     engine.splitsBrowserTabs = config.splitBrowserTabs
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
+    refreshSettings()
     gridlockLog("config: applied, \(plan.workspaces.count) workspace(s), \(config.rules.count) rule(s)")
   }
 
@@ -467,22 +469,6 @@ final class AppController: NSObject {
     return names.count > 3 ? "\(shown) +\(names.count - 3)" : shown
   }
 
-  /// "Gap": common gap sizes, with a check on the current one. A choice writes `gap` to the TOML file,
-  /// so the file stays the one source of the setting.
-  private func gapItem() -> NSMenuItem {
-    let current = Int(applied.settings.gap)
-    let submenu = NSMenu()
-    for gap in Set([0, 2, 4, 6, 8, 12, 16, 24, current]).sorted() {
-      let entry = item(gap == 8 ? "\(gap) pt (default)" : "\(gap) pt", #selector(setGap(_:)))
-      entry.representedObject = gap
-      entry.state = gap == current ? .on : .off
-      submenu.addItem(entry)
-    }
-    let parent = NSMenuItem(title: "Gap: \(current) pt", action: nil, keyEquivalent: "")
-    parent.submenu = submenu
-    return parent
-  }
-
   /// "Manage <app>": turns management of the frontmost app on or off. With `managed-apps` set, the
   /// toggle edits that list; otherwise it edits `ignored-apps`.
   private func manageAppItem() -> NSMenuItem? {
@@ -501,13 +487,17 @@ final class AppController: NSObject {
     guard let bundleID = sender.representedObject as? String else {
       return
     }
-    let isOn = !isManaged(bundleID)
+    setManaged(bundleID, isOn: !isManaged(bundleID))
+  }
+
+  /// With `managed-apps` set, edits that list; otherwise edits `ignored-apps`.
+  private func setManaged(_ bundleID: String, isOn: Bool) {
     if let managed = applied.managedApps {
-      let next = isOn ? managed + [bundleID] : managed.filter { $0 != bundleID }
+      let next = isOn ? managed.filter { $0 != bundleID } + [bundleID] : managed.filter { $0 != bundleID }
       loader.set("managed-apps", to: tomlStringArray(next))
     } else {
       let ignored = applied.ignoredApps
-      let next = isOn ? ignored.filter { $0 != bundleID } : ignored + [bundleID]
+      let next = isOn ? ignored.filter { $0 != bundleID } : ignored.filter { $0 != bundleID } + [bundleID]
       loader.set("ignored-apps", to: tomlStringArray(next))
     }
     reloadConfig()
@@ -543,52 +533,80 @@ final class AppController: NSObject {
     engine?.send(.setRatios(workspace: choice.workspace, ratios: [choice.ratio, 1 - choice.ratio]))
   }
 
-  @objc private func setGap(_ sender: NSMenuItem) {
-    guard let gap = sender.representedObject as? Int else {
-      return
-    }
-    loader.set("gap", to: "\(gap)")
-    reloadConfig()
-  }
-
   /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
   private static let debugKey = "showsWindowIDs"
 
-  @objc private func toggleDebug() {
-    let isOn = !UserDefaults.standard.bool(forKey: Self.debugKey)
-    UserDefaults.standard.set(isOn, forKey: Self.debugKey)
-    overlay?.showsWindowIDs = isOn
-    gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
-  }
+  // MARK: Settings window
 
-  @objc private func toggleRandomTints() {
-    guard let overlay else {
-      return
+  @objc private func showSettings() {
+    if settings == nil {
+      settings = SettingsWindowController(
+        model: SettingsModel(values: settingsValues()) { [weak self] in self?.apply($0) })
     }
-    overlay.hasRandomTints.toggle()
-    gridlockLog("gridlock: random tints \(overlay.hasRandomTints ? "on" : "off")")
+    refreshSettings()
+    settings?.show()
   }
 
-  @objc private func toggleFadeTints() {
-    guard let overlay else {
-      return
+  private func settingsValues() -> SettingsValues {
+    SettingsValues(
+      gap: Int(applied.settings.gap), headerHeight: Int(applied.settings.headerHeight),
+      isRounded: applied.roundedCorners, fillsCorners: applied.cornerFill,
+      hasRandomTints: overlay?.hasRandomTints ?? false,
+      fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
+      splitsBrowserTabs: applied.splitBrowserTabs,
+      showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
+      managedApps: applied.managedApps, ignoredApps: applied.ignoredApps)
+  }
+
+  private func refreshSettings() {
+    settings?.model.values = settingsValues()
+  }
+
+  /// Writes a setting where it lives. TOML keys go through the loader, so the file stays the one
+  /// source of those settings.
+  private func apply(_ command: SettingsCommand) {
+    switch command {
+    case .gap(let gap):
+      setConfigKey("gap", to: "\(gap)")
+    case .headerHeight(let height):
+      setConfigKey("header-height", to: "\(height)")
+    case .rounded(let isOn):
+      setConfigKey("rounded-corners", to: "\(isOn)")
+    case .fillsCorners(let isOn):
+      // Turning the fill on asks for Screen Recording when Gridlock does not have it yet.
+      if isOn, !hasScreenRecordingAccess() {
+        CGRequestScreenCaptureAccess()
+      }
+      setConfigKey("corner-fill", to: "\(isOn)")
+    case .splitsBrowserTabs(let isOn):
+      setConfigKey("split-browser-tabs", to: "\(isOn)")
+    case .manages(let bundleID, let isOn):
+      setManaged(bundleID, isOn: isOn)
+    case .randomTints(let isOn):
+      overlay?.hasRandomTints = isOn
+      gridlockLog("gridlock: random tints \(isOn ? "on" : "off")")
+    case .fadeTints(let isOn):
+      overlay?.fadesUnfocusedTints = isOn
+      gridlockLog("gridlock: fade unfocused tints \(isOn ? "on" : "off")")
+    case .showsWindowIDs(let isOn):
+      UserDefaults.standard.set(isOn, forKey: Self.debugKey)
+      overlay?.showsWindowIDs = isOn
+      gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
+    case .openConfig:
+      loader.createTemplateIfMissing()
+      NSWorkspace.shared.open(ConfigLoader.url)
+    case .reloadConfig:
+      reloadConfig()
+    case .openLog:
+      NSWorkspace.shared.open(logURL)
+    case .dumpState:
+      engine.map(dump)
     }
-    overlay.fadesUnfocusedTints.toggle()
-    gridlockLog("gridlock: fade unfocused tints \(overlay.fadesUnfocusedTints ? "on" : "off")")
+    refreshSettings()
   }
 
-  @objc private func toggleRoundedCorners() {
-    loader.set("rounded-corners", to: applied.roundedCorners ? "false" : "true")
-    reloadConfig()
-  }
-
-  /// Turning the fill on asks for Screen Recording when Gridlock does not have it yet.
-  @objc private func toggleCornerFill() {
-    let isOn = !applied.cornerFill
-    if isOn, !hasScreenRecordingAccess() {
-      CGRequestScreenCaptureAccess()
-    }
-    loader.set("corner-fill", to: isOn ? "true" : "false")
+  private func setConfigKey(_ key: String, to value: String) {
+    loader.set(key, to: value)
     reloadConfig()
   }
 
@@ -626,23 +644,6 @@ final class AppController: NSObject {
       return
     }
     NSWorkspace.shared.open(url)
-  }
-
-  @objc private func reloadFromMenu() {
-    reloadConfig()
-  }
-
-  @objc private func openConfig() {
-    loader.createTemplateIfMissing()
-    NSWorkspace.shared.open(ConfigLoader.url)
-  }
-
-  @objc private func dumpFromMenu() {
-    engine.map(dump)
-  }
-
-  @objc private func openLog() {
-    NSWorkspace.shared.open(logURL)
   }
 
   @objc private func quit() {
@@ -749,32 +750,14 @@ extension AppController: NSMenuDelegate {
     if let manage = manageAppItem() {
       menu.addItem(manage)
     }
-    menu.addItem(gapItem())
-    let corners = item("Rounded corners", #selector(toggleRoundedCorners))
-    corners.state = applied.roundedCorners ? .on : .off
-    menu.addItem(corners)
-    let fill = item("Fill window corners", #selector(toggleCornerFill))
-    fill.state = applied.cornerFill ? .on : .off
-    menu.addItem(fill)
-    let random = item("Random tint for new cells", #selector(toggleRandomTints))
-    random.state = overlay?.hasRandomTints == true ? .on : .off
-    menu.addItem(random)
-    let fade = item("Fade tints of unfocused cells", #selector(toggleFadeTints))
-    fade.state = overlay?.fadesUnfocusedTints == true ? .on : .off
-    menu.addItem(fade)
-    let debug = item("Debug: show window IDs", #selector(toggleDebug))
-    debug.state = UserDefaults.standard.bool(forKey: Self.debugKey) ? .on : .off
-    menu.addItem(debug)
-    menu.addItem(item("Reload config", #selector(reloadFromMenu)))
-    menu.addItem(item("Open config", #selector(openConfig)))
+    let settingsItem = item("Settings…", #selector(showSettings))
+    settingsItem.keyEquivalent = ","
+    menu.addItem(settingsItem)
     menu.addItem(.separator())
     menu.addItem(item("Restore all windows", #selector(restoreAllWindows)))
     if let hidden = hiddenItem() {
       menu.addItem(hidden)
     }
-    menu.addItem(.separator())
-    menu.addItem(item("Dump state to log", #selector(dumpFromMenu)))
-    menu.addItem(item("Open log", #selector(openLog)))
     menu.addItem(.separator())
     menu.addItem(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)))
     menu.addItem(item("About Gridlock", #selector(showAbout)))

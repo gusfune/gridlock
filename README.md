@@ -53,7 +53,7 @@ Each cell has a header. The header shows these controls from left to right:
 - An orange alert when the window is bigger than its cell, because the app sets a minimum size. Click the alert to grow the cell to that size. The other cells on the same split give up the space. A cell takes at most 90% of a split.
 - The tabs toggle, then split and expand controls for the cell. With tabs on, new windows stack in the cell as tabs.
 - Remove cell, on an empty cell that is not the last cell of its workspace. The neighbouring cells take its space. A cell also goes away by itself when its last window closes or moves out, so the grid has no empty slots. A new split stays empty until a window goes in. A floated window keeps its cell. A few seconds after Gridlock starts, it also removes cells that no window of the last session came back to.
-- Header style. Choose an opaque or a transparent background and a tint for this header: the colour of the active app icon, a colour, black, or a rainbow, gold, silver, sunset, aurora, or ocean band that moves along the header (it stands still when Reduce Motion is on). Gridlock keeps the choice per cell. With "Random tint for new cells" on in the menu, each cell without a style gets a random colour that its workspace does not use yet. A header set to no tint keeps no tint. "Fade tints of unfocused cells" draws every tint faint except on the focused cell.
+- Header style. Choose an opaque or a transparent background and a tint for this header: the colour of the active app icon, a colour, black, or a rainbow, gold, silver, sunset, aurora, or ocean band that moves along the header (it stands still when Reduce Motion is on). Gridlock keeps the choice per cell. With "Random tint for new cells" on in Settings > Appearance, each cell without a style gets a random colour that its workspace does not use yet. A header set to no tint keeps no tint. "Fade tints of unfocused cells" draws every tint faint except on the focused cell.
 
 Hover over a control to see its label.
 
@@ -83,7 +83,7 @@ The default keys follow the Magnet chords. If Magnet runs at the same time, disa
 
 ## Config
 
-The config is `~/.config/gridlock/gridlock.toml`. "Open config" in the menu makes a commented template when the file does not exist. Gridlock reloads the file when you save it. An invalid file keeps the last valid config, and the menu shows the error with its line.
+The config is `~/.config/gridlock/gridlock.toml`. "Open config" in Settings > Advanced makes a commented template when the file does not exist. Gridlock reloads the file when you save it. An invalid file keeps the last valid config, and the menu shows the error with its line.
 
 ```toml
 gap = 8
@@ -114,7 +114,7 @@ float = true
 "ctrl+cmd+z" = "expand:zoom"
 ```
 
-A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. The menu has a Gap submenu and toggles for Rounded corners and Fill window corners. They write these keys to the file. "Debug: show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
+A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. "Settings…" in the menu (Cmd-, while the menu is open) opens a window with three tabs. Appearance has the gap, the header height, Rounded corners, Fill window corners, and the two tint toggles. Behaviour has the browser tab split and the list of managed or ignored apps. Advanced has the window ID toggle and the config and log buttons. The settings that have a TOML key write that key to the file. "Show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
 
 ## Recovery
 
@@ -127,7 +127,7 @@ If Gridlock cannot start, or the Accessibility permission was removed:
 
 The menu item "Restore all windows" puts every hidden window back and stops tiling until the next start. The Hidden submenu lists windows from an earlier run that Gridlock could not put back.
 
-The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in the menu writes the cells and their windows to it.
+The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settings > Advanced writes the cells and their windows to it.
 
 ## Limitations
 
