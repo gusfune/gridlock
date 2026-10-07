@@ -106,6 +106,18 @@ public final class AXWindowBackend: WindowBackend {
       }, then: completion)
   }
 
+  public func detachTab(
+    of window: WindowID, bundleID: String, completion: @escaping @MainActor @Sendable (TabDetach) -> Void
+  ) {
+    guard let (pid, element) = windows[window] else {
+      DispatchQueue.main.async { completion(.notMoved) }
+      return
+    }
+    executor(for: pid).run(
+      { BrowserTabs.detachActiveTab(of: element, id: window, pid: pid, bundleID: bundleID) }, then: completion
+    )
+  }
+
   public func exists(_ window: WindowID) -> Bool {
     windowExists(window)
   }

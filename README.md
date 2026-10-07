@@ -11,6 +11,8 @@ Gridlock is a tiling window manager for macOS 14 and later. You define a fixed g
 
 A new window with no rule goes to the focused cell when that cell is empty or has tabs on. Otherwise the focused cell splits in two along its longer side, and the new window takes the new half. A rule, a restore, or a drag always stacks the window as a tab.
 
+A split of a browser window with more than one tab moves only the active tab. Gridlock presses the browser's own "Move tab to new window" menu item, so the page keeps its history and form state, and puts the new window in the new half. This works in Chrome, Brave, and Safari, and Gridlock also tries it in Chromium, Edge, Vivaldi, and Arc. The menu titles are English. In another UI language, or with one tab, the split moves the whole window. Set `split-browser-tabs = false` to always move the whole window.
+
 Gridlock uses only the public Accessibility API and one private call to read window IDs. It does not need System Integrity Protection changes.
 
 ## Install
@@ -88,6 +90,7 @@ gap = 8
 header-height = 24
 rounded-corners = true
 corner-fill = false
+split-browser-tabs = true
 layout = "h(0.6, cell:main, cell:side)"   # h splits left to right, v top to bottom
 workspaces-per-display = 3
 # managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps

@@ -175,6 +175,7 @@ final class AppController: NSObject {
     self.overlay = overlay
     overlay.isRounded = config.roundedCorners
     overlay.fillsCorners = config.cornerFill
+    engine.splitsBrowserTabs = config.splitBrowserTabs
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     engine.start()
     startHotkeys(config.keymap, engine: engine)
@@ -251,6 +252,7 @@ final class AppController: NSObject {
     applyManagedApps(wasManaged: wasManaged)
     overlay?.isRounded = config.roundedCorners
     overlay?.fillsCorners = config.cornerFill
+    engine.splitsBrowserTabs = config.splitBrowserTabs
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
     gridlockLog("config: applied, \(plan.workspaces.count) workspace(s), \(config.rules.count) rule(s)")

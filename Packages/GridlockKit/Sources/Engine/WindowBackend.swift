@@ -1,5 +1,6 @@
 // AI-generated (Claude, Gridlock M2): the seam between the engine and real windows.
 import CoreGraphics
+import GridlockAX
 import GridlockCore
 
 /// Window operations the engine needs.
@@ -26,6 +27,10 @@ public protocol WindowBackend: AnyObject {
   /// Reads where the close, minimize, and zoom buttons sit, relative to the window origin.
   /// Reports `nil` when the window has no such buttons or is gone.
   func readTitleBarButtons(of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
+  /// Moves the active tab of a browser window to a new window, with the browser's own menu item.
+  /// Reports `.notMoved` at once when the window is unknown.
+  func detachTab(
+    of window: WindowID, bundleID: String, completion: @escaping @MainActor @Sendable (TabDetach) -> Void)
 }
 
 /// The frame of a window and whether it is in native full screen.
