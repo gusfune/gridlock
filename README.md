@@ -7,7 +7,7 @@
 
 # Gridlock
 
-Gridlock is a tiling window manager for macOS 14 and later. You define a fixed grid of cells for each workspace. Rules send each app to its home cell. A cell with more than one window shows its windows as tabs in a header above the cell. A window that moves out of its cell snaps back.
+Gridlock is a tiling window manager for macOS 14 and later. You define a fixed grid of cells for each workspace. Rules send each app to its home cell. A cell with more than one window shows its windows as tabs in a header above the cell. A window that moves out of its cell snaps back. Gridlock also checks every 10 seconds that each window is in its cell, and puts back any window that moved with no notice, for example an app that you show again after Cmd-H. An app that keeps moving its window wins after three tries, and Gridlock tries its cell again a minute later.
 
 A new window with no rule goes to the focused cell when that cell is empty or has tabs on. Otherwise the focused cell splits in two along its longer side, and the new window takes the new half. A rule, a restore, or a drag always stacks the window as a tab.
 
