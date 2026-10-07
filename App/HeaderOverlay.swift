@@ -605,7 +605,9 @@ struct HeaderView: View {
         }
         control(
           header.hasTabs ? "square.stack.fill" : "square.stack",
-          header.hasTabs ? "Tabs on: new windows stack here" : "Tabs off: new windows split this cell",
+          header.hasTabs
+            ? "Tabs are on: new windows stack in this cell as tabs.\nClick to turn tabs off."
+            : "Tabs are off: a new window splits this cell.\nClick to turn tabs on.",
           .toggleTabs, header)
         control("rectangle.split.2x1", "Split horizontal", .split(.horizontal), header)
         control("rectangle.split.1x2", "Split vertical", .split(.vertical), header)
