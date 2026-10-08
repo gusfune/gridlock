@@ -900,6 +900,8 @@ private func run() throws -> Bool {
   // Finder joins only when it has no windows, so the fixture never tiles the user's Finder windows.
   let managed = windows(of: finder).isEmpty ? [textEdit, finder] : [textEdit]
   defaults?.set(managed, forKey: "managedApps")
+  // The welcome window would hold the engine back until a click.
+  defaults?.set(true, forKey: "hasCompletedOnboarding")
   defer {
     osascript("tell application \"TextEdit\" to close every window saving no")
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: gridlockID)

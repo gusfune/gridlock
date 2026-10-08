@@ -1,6 +1,7 @@
 // AI-generated (Claude, Gridlock M2): the engine loop. OS events and commands go through the Core
 // reducer, and the resulting effects become window writes through a `WindowBackend`.
 import CoreGraphics
+import GridlockAX
 import GridlockCore
 
 /// Owns the Core state and keeps real windows at their cell frames.
@@ -20,10 +21,16 @@ import GridlockCore
 ///   under the cursor. `dropTarget` tells the overlay where to show the preview.
 /// - Hiding (M5): windows of hidden workspaces park at a display corner or minimize. `onHide`
 ///   receives the hide records before each hide, and again after each unhide completes.
+/// - Browser tab split: see `splitTab(_:)`.
 @MainActor
 public final class Engine {
   /// The unexpected moves the engine writes back for one placement before it gives up.
   public static let maxSnapBacks = 3
+  /// How often the app calls `audit`.
+  public static let auditInterval = Duration.seconds(10)
+  /// How long a window that won `maxSnapBacks` fights keeps its own frame before `audit` puts it
+  /// back in its cell.
+  var auditRetryDelay = Duration.seconds(60)
 
   public private(set) var state: State
   /// Called after every change that the header overlay shows.
@@ -37,6 +44,10 @@ public final class Engine {
   public var restoreHint: ((WindowSnapshot, Int) -> RestoreTarget?)?
   /// `false` after `restoreAll`. The engine then ignores all input.
   public private(set) var isManaging = true
+  /// `true` makes a split of a browser window with more than one tab move only the active tab.
+  public var splitsBrowserTabs = true
+  /// How long a moved tab's new window has to appear before the split gives up on it.
+  var tabWindowTimeout = Duration.seconds(2)
   private let backend: WindowBackend
   private let log: (String) -> Void
 
@@ -67,6 +78,11 @@ public final class Engine {
   private var suspended: Set<DisplayID> = []
   /// Displays that show another macOS Space. Gridlock pauses them.
   public var suspendedDisplays: Set<DisplayID> { suspended }
+  /// Apps hidden with Cmd-H. Their windows keep their tabs, but no hidden tab shows as active.
+  private var hiddenApps: Set<Int32> = []
+  /// The browser tab split in progress, if any. Only one runs at a time.
+  private var tabSplit: TabSplit?
+  private var nextTabSplitID = 0
 
   /// - Parameters:
   ///   - state: The initial Core state.
@@ -89,6 +105,13 @@ public final class Engine {
     guard isManaging else {
       return
     }
+    if case .split(let axis, movesWindow: true) = event, splitTab(axis) {
+      return
+    }
+    dispatch(event)
+  }
+
+  private func dispatch(_ event: Event) {
     let (next, effects) = reduce(state, event)
     state = next
     apply(effects)
@@ -115,14 +138,17 @@ public final class Engine {
         return nil
       }
       let tabs = contents.windows.map { id in
-        Header.Tab(id: id, bundleID: infos[id]?.bundleID ?? "", title: infos[id]?.title ?? "")
+        Header.Tab(
+          id: id, bundleID: infos[id]?.bundleID ?? "", title: infos[id]?.title ?? "", isHidden: isHidden(id))
       }
+      // A hidden active window is off the screen, so nothing of it shows in the header.
+      let active = contents.active.flatMap { isHidden($0) ? nil : $0 }
       return Header(
         cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
-        isOverflowing: contents.active.map { overflows[$0] != nil } ?? false,
-        titleBarButtons: contents.active.flatMap(buttonFrame),
-        windowFrame: contents.active.flatMap(settledFrame),
+        isOverflowing: active.map { overflows[$0] != nil } ?? false,
+        titleBarButtons: active.flatMap(buttonFrame),
+        windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1)
     }
@@ -258,6 +284,16 @@ public final class Engine {
     guard snapshot.isOnscreen, !snapshot.report.isFullScreen, !isSuspended(at: snapshot.report.frame) else {
       return
     }
+    if tabSplit?.pid == snapshot.pid {
+      tabWindowAppeared(snapshot, isNearPosition: isNearPosition)
+      return
+    }
+    place(snapshot, isNearPosition: isNearPosition, target: nil)
+  }
+
+  /// Places a new window. `target` comes before the restore hint and the rules.
+  private func place(_ snapshot: WindowSnapshot, isNearPosition: Bool, target: RestoreTarget?) {
+    let id = snapshot.info.id
     if let old = replacedNativeTab(by: snapshot) {
       log("engine: window \(id) replaces native tab \(old)")
       forget(old)
@@ -273,7 +309,8 @@ public final class Engine {
     infos[id] = snapshot.info
     owners[id] = snapshot.pid
     let hint =
-      restoreHint?(snapshot, order)
+      target
+      ?? restoreHint?(snapshot, order)
       ?? (isNearPosition ? state.positionTarget(of: snapshot.report.frame) : nil)
     send(.windowAppeared(snapshot.info, restoreHint: hint))
     if state.cell(of: id) == nil {
@@ -314,6 +351,11 @@ public final class Engine {
 
   /// Checks which windows of `pid` still exist (M0 finding 4: a destroy event has no window ID).
   public func windowsMaybeGone(pid: Int32) {
+    if let deferred = tabSplit?.deferred, tabSplit?.pid == pid {
+      for id in deferred.keys where !backend.exists(id) {
+        tabSplit?.deferred[id] = nil
+      }
+    }
     for (id, owner) in owners where owner == pid && !backend.exists(id) {
       windowGone(id)
     }
@@ -321,6 +363,7 @@ public final class Engine {
 
   /// Removes a window that no longer exists.
   public func windowGone(_ id: WindowID) {
+    tabSplit?.deferred[id] = nil
     guard owners[id] != nil else {
       return
     }
@@ -330,6 +373,8 @@ public final class Engine {
 
   /// Stops managing the windows of `pid`. Hidden windows come back first, at their saved frame.
   public func release(pid: Int32) {
+    cancelTabSplit(pid: pid)
+    hiddenApps.remove(pid)
     for (id, owner) in owners where owner == pid {
       if let record = hideRecords[id] {
         if record.method == .minimized {
@@ -343,6 +388,8 @@ public final class Engine {
 
   /// Removes every window of a terminated app.
   public func appTerminated(pid: Int32) {
+    cancelTabSplit(pid: pid)
+    hiddenApps.remove(pid)
     for (id, owner) in owners where owner == pid {
       windowGone(id)
     }
@@ -414,6 +461,208 @@ public final class Engine {
         }
         self.windowMoved(id, report: report, cursor: nil)
       }
+    }
+  }
+
+  // MARK: Audit
+
+  /// Puts back every managed window that is not where the engine expects it.
+  ///
+  /// Moves normally arrive as AX events, but some come with none: an app shown again, or a missed
+  /// notification. A window the engine gave up on gets its cell again after `auditRetryDelay`.
+  /// Cost: one frame read per settled window, on the app executors.
+  public func audit() {
+    guard isManaging else {
+      return
+    }
+    for (id, placement) in placements where isSettled(id) {
+      guard let gaveUpAt = placement.gaveUpAt else {
+        verify(id)
+        continue
+      }
+      if gaveUpAt.duration(to: .now) >= auditRetryDelay {
+        log("engine: audit puts window \(id) back in its cell")
+        placements[id]?.gaveUpAt = nil
+        placements[id]?.snapBacks = 0
+        placements[id]?.attempt = .first
+        write(id)
+      }
+    }
+  }
+
+  /// `true` for a placed window that sits still and that the engine may write.
+  private func isSettled(_ id: WindowID) -> Bool {
+    guard let placement = placements[id] else {
+      return false
+    }
+    return !placement.isParked && inFlight[id, default: 0] == 0 && dragged[id] == nil
+      && !isSuspended(window: id) && !isHidden(id)
+  }
+
+  /// Reads the frame of `id` and snaps it back when it is not at the expected frame. A window found
+  /// in place starts with no fights again, so old fights do not add up to a give-up.
+  private func verify(_ id: WindowID) {
+    backend.readFrame(of: id) { [weak self] report in
+      guard let self, let report, !report.isFullScreen, self.isSettled(id),
+        let placement = self.placements[id], placement.gaveUpAt == nil
+      else {
+        return
+      }
+      guard !report.frame.isClose(to: placement.expected) else {
+        self.placements[id]?.snapBacks = 0
+        return
+      }
+      self.log("engine: window \(id) is out of its cell at \(report.frame)")
+      self.snapBack(id, to: report.frame, isFight: false)
+    }
+  }
+
+  // MARK: Hidden apps
+
+  /// An app was hidden (Cmd-H). Each cell whose active tab belongs to the app shows its nearest
+  /// visible tab instead. A cell with only hidden tabs shows no active tab.
+  public func appHidden(pid: Int32) {
+    guard isManaging, hiddenApps.insert(pid).inserted else {
+      return
+    }
+    log("engine: app \(pid) hidden")
+    for workspace in state.workspaces {
+      for cell in workspace.layout.cellIDs {
+        guard let contents = state.contents(of: CellRef(workspace: workspace.name, cell: cell)),
+          let active = contents.active, owners[active] == pid, let next = visibleTab(near: contents)
+        else {
+          continue
+        }
+        dispatch(.showTab(next))
+      }
+    }
+    onChange?()
+  }
+
+  /// A hidden app came back. Its windows are tabs again; the app's focused window becomes active
+  /// through the focus event that follows.
+  public func appUnhidden(pid: Int32) {
+    guard isManaging, hiddenApps.remove(pid) != nil else {
+      return
+    }
+    log("engine: app \(pid) unhidden")
+    // A shown app can put its windows back at a frame of its own and send no move event.
+    for (id, owner) in owners where owner == pid {
+      placements[id]?.snapBacks = 0
+      verify(id)
+    }
+    onChange?()
+  }
+
+  private func isHidden(_ id: WindowID) -> Bool {
+    owners[id].map(hiddenApps.contains) ?? false
+  }
+
+  /// The nearest tab before the active one that is not hidden, else the nearest after it.
+  private func visibleTab(near contents: CellContents) -> WindowID? {
+    let windows = contents.windows
+    let index = contents.activeIndex
+    return (windows[..<index].reversed() + windows[(index + 1)...]).first { !isHidden($0) }
+  }
+
+  // MARK: Browser tab split
+
+  /// Starts a tab split when the focused cell's active window is a supported browser.
+  ///
+  /// Flow: the backend presses the browser's "Move tab to new window" item. Until it reports,
+  /// new windows of the browser wait in `deferred`, so no rule, float, or park acts on the new
+  /// window. On `.moved`, the cell splits with the new half empty, and the new window goes there.
+  /// Other deferred windows then get normal placement. On `.notMoved` (one tab, no menu item), the
+  /// whole window moves, as in a plain split.
+  ///
+  /// - Returns: `false` when a plain split applies at once.
+  private func splitTab(_ axis: Axis) -> Bool {
+    guard splitsBrowserTabs, tabSplit == nil, let source = state.focus.flatMap(state.contents)?.active,
+      let info = infos[source], let pid = owners[source], BrowserTabs.supports(info.bundleID)
+    else {
+      return false
+    }
+    nextTabSplitID += 1
+    let id = nextTabSplitID
+    tabSplit = TabSplit(id: id, pid: pid, source: source, axis: axis)
+    log("engine: split moves the active tab of \(info.bundleID) window \(source)")
+    backend.detachTab(of: source, bundleID: info.bundleID) { [weak self] result in
+      self?.tabDetached(id, result)
+    }
+    return true
+  }
+
+  private func tabDetached(_ id: Int, _ result: TabDetach) {
+    guard isManaging, let split = tabSplit, split.id == id else {
+      return
+    }
+    switch result {
+    case .notMoved:
+      endTabSplit()
+      dispatch(.split(split.axis))
+    case .unconfirmed:
+      log("engine: tab move not confirmed; no split")
+      endTabSplit()
+    case .moved(let window):
+      // The split acts on the focused cell, so it must still hold the source window.
+      guard let cell = state.cell(of: split.source), state.focus == cell else {
+        log("engine: focus moved during the tab move; no split")
+        endTabSplit()
+        return
+      }
+      dispatch(.split(split.axis, movesWindow: false))
+      guard let target = state.focus, target != cell else {
+        endTabSplit()
+        return
+      }
+      tabSplit?.destination = (window, target)
+      if let deferred = split.deferred[window] {
+        endTabSplit(placing: deferred)
+        return
+      }
+      let timeout = tabWindowTimeout
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: timeout)
+        guard let self, self.tabSplit?.id == id else {
+          return
+        }
+        self.log("engine: new tab window \(window) not seen; the new cell stays empty")
+        self.endTabSplit()
+      }
+    }
+  }
+
+  /// Holds a new window of the browser during a tab split, or places the moved tab's window.
+  private func tabWindowAppeared(_ snapshot: WindowSnapshot, isNearPosition: Bool) {
+    let deferred = DeferredWindow(snapshot: snapshot, isNearPosition: isNearPosition)
+    if tabSplit?.destination?.window == snapshot.info.id {
+      endTabSplit(placing: deferred)
+    } else {
+      tabSplit?.deferred[snapshot.info.id] = deferred
+    }
+  }
+
+  /// Ends the tab split. `placing` goes to the new cell. The other held windows get normal
+  /// placement. A held window that is gone by now is dropped.
+  private func endTabSplit(placing destination: DeferredWindow? = nil) {
+    guard let split = tabSplit else {
+      return
+    }
+    tabSplit = nil
+    if let destination, let target = split.destination?.cell {
+      log("engine: new tab window \(destination.snapshot.info.id) goes to \(target.cell)")
+      place(destination.snapshot, isNearPosition: false, target: RestoreTarget(cell: target))
+    }
+    for (id, held) in split.deferred.sorted(by: { $0.key < $1.key })
+    where id != destination?.snapshot.info.id && backend.exists(id) {
+      windowAppeared(held.snapshot, isNearPosition: held.isNearPosition)
+    }
+  }
+
+  /// Drops a tab split of `pid` without placing its held windows, for a released or quit app.
+  private func cancelTabSplit(pid: Int32) {
+    if tabSplit?.pid == pid {
+      tabSplit = nil
     }
   }
 
@@ -508,6 +757,7 @@ public final class Engine {
   /// `Restore all windows`. A window that does not answer keeps its record for startup recovery.
   public func restoreAll(completion: @escaping @MainActor () -> Void) {
     isManaging = false
+    tabSplit = nil
     dragged = [:]
     dropItem = nil
     dropTarget = nil
@@ -558,6 +808,7 @@ public final class Engine {
       guard placement.snapBacks < Self.maxSnapBacks else {
         log("engine: window \(id) keeps moving itself; accepting \(frame)")
         placement.expected = frame
+        placement.gaveUpAt = .now
         placements[id] = placement
         return
       }
@@ -630,12 +881,31 @@ private struct Placement {
   var expected: CGRect
   var attempt = Attempt.first
   var snapBacks = 0
+  /// When the engine accepted the app's own frame after `maxSnapBacks` fights.
+  var gaveUpAt: ContinuousClock.Instant?
 
   init(requested: CGRect, isParked: Bool = false) {
     self.requested = requested
     self.isParked = isParked
     expected = requested
   }
+}
+
+/// A browser tab split in progress (`Engine.splitTab`).
+private struct TabSplit {
+  let id: Int
+  let pid: Int32
+  let source: WindowID
+  let axis: Axis
+  /// New windows of the browser that wait for the split to end.
+  var deferred: [WindowID: DeferredWindow] = [:]
+  /// The moved tab's window and its cell, after the browser reports the move.
+  var destination: (window: WindowID, cell: CellRef)?
+}
+
+private struct DeferredWindow {
+  let snapshot: WindowSnapshot
+  let isNearPosition: Bool
 }
 
 /// What a drag carries: a window (its title bar or its header tab) or a whole cell (its header).
@@ -663,7 +933,8 @@ extension Event {
   /// `true` for user commands. After a command, the focused cell's active window takes focus.
   fileprivate var isCommand: Bool {
     switch self {
-    case .windowAppeared, .windowGone, .windowFocused, .windowReplaced, .displaysChanged, .reconfigure,
+    case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
+      .reconfigure,
       .setRatios, .fitCell, .removeEmptyCells:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.

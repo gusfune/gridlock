@@ -11,6 +11,9 @@ public enum Event: Sendable, Hashable {
   case windowGone(WindowID)
   /// The OS focused a window. A managed window becomes the active tab and its cell gets focus.
   case windowFocused(WindowID)
+  /// Makes a window the active tab of its cell with no focus change, for a tab that takes the place
+  /// of a hidden app's window.
+  case showTab(WindowID)
   /// A native tab (`new`) took the place of `old` at the same frame (M0 finding 8).
   /// `new` keeps the tab slot of `old`.
   case windowReplaced(old: WindowID, new: WindowID)
@@ -32,8 +35,9 @@ public enum Event: Sendable, Hashable {
   case assign(WindowID, to: CellRef)
   /// Swaps all tabs of two cells, such as a header dropped on another header. `to` gets focus.
   case swapCells(CellRef, to: CellRef)
-  /// Split the focused cell. The active tab moves into the new cell.
-  case split(Axis)
+  /// Split the focused cell. The active tab moves into the new cell. With `movesWindow` set to
+  /// `false`, the new cell stays empty and takes focus, for a browser tab that arrives as a new window.
+  case split(Axis, movesWindow: Bool = true)
   /// Expand or zoom the focused cell. The same command again toggles back.
   case expand(ExpandMode)
   /// Turns tabs on or off for the focused cell. A cell with tabs on takes new windows as tabs.
@@ -109,6 +113,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.removeWindow(window)
   case .windowFocused(let window):
     next.focusWindow(window)
+  case .showTab(let window):
+    raises = next.showTab(window)
   case .windowReplaced(let old, let new):
     if let ref = next.cell(of: old), next.cell(of: new) == nil {
       next.update(ref) { $0.replace(old, with: new) }
@@ -131,8 +137,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.assign(window, to: target)
   case .swapCells(let source, let target):
     raises = next.swapCells(source, target)
-  case .split(let axis):
-    raises = next.split(axis)
+  case .split(let axis, let movesWindow):
+    raises = next.split(axis, movesWindow: movesWindow)
   case .expand(let mode):
     raises = next.toggleExpand(mode)
   case .toggleTabs:
@@ -236,6 +242,14 @@ extension State {
     focus = ref
   }
 
+  fileprivate mutating func showTab(_ window: WindowID) -> [WindowID] {
+    guard let ref = cell(of: window) else {
+      return []
+    }
+    update(ref) { $0.activate(window) }
+    return isActive(ref.workspace) ? [window] : []
+  }
+
   fileprivate mutating func focusCell(_ ref: CellRef) -> [WindowID] {
     guard contents(of: ref) != nil, isActive(ref.workspace) else {
       return []
@@ -313,12 +327,12 @@ extension State {
     return [second.active, first.active].compactMap { $0 }
   }
 
-  fileprivate mutating func split(_ axis: Axis) -> [WindowID] {
+  fileprivate mutating func split(_ axis: Axis, movesWindow: Bool) -> [WindowID] {
     guard let source = focus, let target = splitCell(source, axis: axis) else {
       return []
     }
     focus = target
-    guard let window = contents(of: source)?.active else {
+    guard movesWindow, let window = contents(of: source)?.active else {
       return []
     }
     update(source) { $0.remove(window) }

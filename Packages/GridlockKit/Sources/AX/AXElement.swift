@@ -63,6 +63,9 @@ public struct AXElement: @unchecked Sendable {
     value(kAXZoomButtonAttribute) != nil || value(kAXFullScreenButtonAttribute) != nil
   }
 
+  /// `true` when a menu item or control takes input. A menu item the app greys out reports `false`.
+  public var isEnabled: Bool? { value(kAXEnabledAttribute) as? Bool }
+
   /// `true` when the window is minimized to the Dock.
   public var isMinimized: Bool? { value(kAXMinimizedAttribute) as? Bool }
 
