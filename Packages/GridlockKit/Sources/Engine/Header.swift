@@ -9,6 +9,8 @@ public struct Header: Sendable, Equatable {
     public let id: WindowID
     public let bundleID: String
     public let title: String
+    /// `true` when the app of the window is hidden (Cmd-H).
+    public let isHidden: Bool
   }
 
   public let cell: CellRef
@@ -32,8 +34,8 @@ public struct Header: Sendable, Equatable {
   /// `true` for an empty cell that is not the last cell of its workspace.
   public let isRemovable: Bool
 
-  /// The active window, or `nil` for an empty cell.
+  /// The active window, or `nil` for an empty cell or a hidden active window.
   public var activeWindow: WindowID? {
-    tabs.indices.contains(activeIndex) ? tabs[activeIndex].id : nil
+    tabs.indices.contains(activeIndex) && !tabs[activeIndex].isHidden ? tabs[activeIndex].id : nil
   }
 }

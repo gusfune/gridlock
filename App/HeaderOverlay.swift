@@ -575,13 +575,14 @@ struct HeaderView: View {
         }
         ForEach(Array(header.tabs.enumerated()), id: \.element.id) { index, tab in
           TabButton(
-            tab: tab, isActive: index == header.activeIndex, isRounded: isRounded,
+            tab: tab, isActive: index == header.activeIndex && !tab.isHidden, isRounded: isRounded,
             showsWindowID: showsWindowIDs
           ) {
             actions.send(.selectTab(header.cell, index: index))
           }
           .onHover { isHovering in
-            let title = tab.title.isEmpty ? "Untitled" : tab.title
+            let title =
+              (tab.title.isEmpty ? "Untitled" : tab.title) + (tab.isHidden ? " (hidden; click to show)" : "")
             actions.hover(
               isHovering ? (showsWindowIDs ? "#\(tab.id) \(tab.bundleID): \(title)" : title) : nil)
           }
@@ -739,11 +740,13 @@ private struct TabButton: View {
         RoundedRectangle(cornerRadius: isRounded ? 4 : 0).fill(
           isActive ? Color.primary.opacity(0.15) : .clear)
       )
+      .opacity(tab.isHidden ? 0.45 : 1)
       .hoverHighlight(cornerRadius: isRounded ? 4 : 0)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel(tab.title.isEmpty ? "Untitled tab" : tab.title)
+    .accessibilityValue(tab.isHidden ? "Hidden" : "")
     .accessibilityAddTraits(isActive ? .isSelected : [])
   }
 }
