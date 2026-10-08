@@ -48,6 +48,10 @@ final class AppController: NSObject {
   /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
   /// not start a second engine.
   private var isStarting = false
+  /// The onboarding blueprint, kept until the engine runs and the startup cleanup is done.
+  private var pendingBlueprint: Blueprint?
+  /// `true` from engine start until the startup cleanup of empty cells.
+  private var isAwaitingEmptyCells = false
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
@@ -99,17 +103,34 @@ final class AppController: NSObject {
   private func showWelcome(step: WelcomeStep) {
     if welcome == nil {
       status = "Setup: finish the Welcome window"
-      welcome = WelcomeWindowController(step: step) { [weak self] in
+      welcome = WelcomeWindowController(step: step, blueprints: loader.config.blueprints) { [weak self] in
         guard let self else {
           return
         }
         welcome = nil
+        if let blueprint = $0 {
+          applyOnboardingBlueprint(blueprint)
+        }
         if !isStarting {
           Task { await self.waitForPermission() }
         }
       }
     }
     welcome?.show()
+  }
+
+  /// Applies the onboarding choice to the visible workspace of the main display. Before the engine
+  /// runs, it waits until the startup cleanup of empty cells, so the cleanup keeps the new cells.
+  private func applyOnboardingBlueprint(_ blueprint: Blueprint) {
+    guard let engine, !isAwaitingEmptyCells else {
+      pendingBlueprint = blueprint
+      return
+    }
+    // `currentDisplays` lists the main display first.
+    guard let main = currentDisplays().first, let workspace = engine.state.activeWorkspaces[main.id] else {
+      return
+    }
+    engine.applyBlueprint(blueprint, to: workspace)
   }
 
   @objc private func showWelcomeFromMenu() {
@@ -199,9 +220,18 @@ final class AppController: NSObject {
     gridlockLog("gridlock: engine started on \(state.displays.count) display(s)")
     // The restore hints place the last session's windows within the first seconds. Cells that stay
     // empty after that (their windows closed while Gridlock was off) go away.
+    isAwaitingEmptyCells = true
     Task { @MainActor [weak self] in
       try? await Task.sleep(for: Self.emptyCellDelay)
-      self?.engine?.send(.removeEmptyCells)
+      guard let self else {
+        return
+      }
+      self.engine?.send(.removeEmptyCells)
+      self.isAwaitingEmptyCells = false
+      if let blueprint = self.pendingBlueprint {
+        self.pendingBlueprint = nil
+        self.applyOnboardingBlueprint(blueprint)
+      }
     }
   }
 
@@ -498,6 +528,11 @@ final class AppController: NSObject {
         ratio.indentationLevel = 1
         items.append(ratio)
       }
+      if let visible, !isPaused {
+        let blueprints = blueprintItem(workspace: visible)
+        blueprints.indentationLevel = 1
+        items.append(blueprints)
+      }
       return items
     }
   }
@@ -577,6 +612,41 @@ final class AppController: NSObject {
       return
     }
     engine?.send(.setRatios(workspace: choice.workspace, ratios: [choice.ratio, 1 - choice.ratio]))
+  }
+
+  /// "Apply blueprint" of one workspace: every blueprint of the config, then a reset to the TOML
+  /// layout. The engine saves the result with the workspace's layout edits.
+  private func blueprintItem(workspace: String) -> NSMenuItem {
+    let submenu = NSMenu()
+    for blueprint in applied.blueprints {
+      let entry = item(blueprint.name, #selector(applyBlueprint(_:)))
+      entry.representedObject = BlueprintChoice(workspace: workspace, blueprint: blueprint)
+      entry.toolTip = blueprint.summary.isEmpty ? nil : blueprint.summary
+      submenu.addItem(entry)
+    }
+    submenu.addItem(.separator())
+    let reset = item("Reset to config layout", #selector(resetLayout(_:)))
+    reset.representedObject = workspace
+    submenu.addItem(reset)
+    let parent = NSMenuItem(title: "Apply blueprint", action: nil, keyEquivalent: "")
+    parent.submenu = submenu
+    return parent
+  }
+
+  @objc private func applyBlueprint(_ sender: NSMenuItem) {
+    guard let choice = sender.representedObject as? BlueprintChoice else {
+      return
+    }
+    engine?.applyBlueprint(choice.blueprint, to: choice.workspace)
+  }
+
+  @objc private func resetLayout(_ sender: NSMenuItem) {
+    guard let workspace = sender.representedObject as? String else {
+      return
+    }
+    engine?.send(
+      .applyLayout(
+        workspace: workspace, layout: applied.baseLayout(of: workspace), slots: [:], placements: [:]))
   }
 
   /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
@@ -729,6 +799,15 @@ final class AppController: NSObject {
     NSApp.terminate(nil)
   }
 
+  /// Finds managed windows that the engine lost, then writes every managed window to its cell again.
+  @objc private func replaceAllWindows() {
+    gridlockLog("gridlock: re-place all windows")
+    for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
+      tracker?.rescan(app)
+    }
+    engine?.replaceAll()
+  }
+
   /// Brings back every hidden window and turns management off until the next launch.
   @objc private func restoreAllWindows() {
     gridlockLog("gridlock: restore all windows")
@@ -834,6 +913,11 @@ extension AppController: NSMenuDelegate {
     settingsItem.keyEquivalent = ","
     menu.addItem(settingsItem)
     menu.addItem(.separator())
+    if engine?.isManaging == true {
+      let replace = item("Re-place all windows", #selector(replaceAllWindows))
+      replace.toolTip = "Finds windows Gridlock lost and puts every managed window back in its cell"
+      menu.addItem(replace)
+    }
     menu.addItem(item("Restore all windows", #selector(restoreAllWindows)))
     if let hidden = hiddenItem() {
       menu.addItem(hidden)
@@ -871,6 +955,16 @@ extension AppController: NSApplicationDelegate {
 }
 
 /// A split ratio menu choice for one workspace.
+private final class BlueprintChoice: NSObject {
+  let workspace: String
+  let blueprint: Blueprint
+
+  init(workspace: String, blueprint: Blueprint) {
+    self.workspace = workspace
+    self.blueprint = blueprint
+  }
+}
+
 private final class RatioChoice: NSObject {
   let workspace: String
   let ratio: Double

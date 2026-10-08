@@ -188,6 +188,12 @@ final class ConfigLoader {
     # app = "com.apple.systempreferences"
     # float = true
 
+    # [[blueprint]]                           # menu > Apply blueprint; same name replaces a built-in
+    # name = "Writing"
+    # summary = "Notes beside a browser"
+    # layout = "h(0.6, cell:notes, cell:web)"
+    # slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
+
     # [keys]                                  # Settings > Hotkeys rewrites this table
     # "ctrl+alt+tab" = "none"                 # remove a binding
     # "ctrl+cmd+z" = "expand:zoom"
