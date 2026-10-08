@@ -130,6 +130,7 @@ public final class Engine {
     guard isManaging else {
       return []
     }
+    let visible = visibleCells(of: state)
     return headerFrames.keys.sorted().compactMap { ref in
       guard let frame = headerFrames[ref], let contents = state.contents(of: ref),
         let workspace = state.workspaces.first(where: { $0.name == ref.workspace }),
@@ -150,8 +151,26 @@ public final class Engine {
         titleBarButtons: active.flatMap(buttonFrame),
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
-        isRemovable: contents.windows.isEmpty && workspace.cells.count > 1)
+        isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
+        bodyFrame: contents.windows.isEmpty ? visible[ref]?.window : nil,
+        slotApps: workspace.slots[ref.cell] ?? [])
     }
+  }
+
+  /// Applies `blueprint` to `workspace`: the layout and slots replace the current ones, and the
+  /// windows of the workspace move to the cells that match their apps (`blueprintPlacements`).
+  public func applyBlueprint(_ blueprint: Blueprint, to workspace: String) {
+    guard let target = state.workspaces.first(where: { $0.name == workspace }) else {
+      return
+    }
+    let windows = target.layout.cellIDs.flatMap { target.cells[$0]?.windows ?? [] }.map {
+      (id: $0, bundleID: infos[$0]?.bundleID ?? "")
+    }
+    log("engine: blueprint \(blueprint.name) on workspace \(workspace), \(windows.count) windows")
+    send(
+      .applyLayout(
+        workspace: workspace, layout: blueprint.layout, slots: blueprint.slots,
+        placements: blueprintPlacements(blueprint, windows: windows)))
   }
 
   /// The title-bar buttons of `id` in AX space, while the window sits still at its placement.
@@ -488,6 +507,24 @@ public final class Engine {
         write(id)
       }
     }
+  }
+
+  /// Writes every placed window to its frame again: cells for visible windows, parking frames for
+  /// hidden ones. Old fights, give-ups, and overflow sizes are forgotten, so a window the engine gave
+  /// up on gets a fresh start. For the menu item "Re-place all windows", after a window got lost.
+  public func replaceAll() {
+    guard isManaging else {
+      return
+    }
+    log("engine: re-place all \(placements.count) window(s)")
+    overflows = [:]
+    for id in placements.keys where dragged[id] == nil && !isSuspended(window: id) && !isHidden(id) {
+      placements[id]?.gaveUpAt = nil
+      placements[id]?.snapBacks = 0
+      placements[id]?.attempt = .first
+      write(id)
+    }
+    onChange?()
   }
 
   /// `true` for a placed window that sits still and that the engine may write.
@@ -941,7 +978,7 @@ extension Event {
     case .toggleFloat:
       false
     case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
-      .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay:
+      .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay, .applyLayout:
       true
     }
   }
