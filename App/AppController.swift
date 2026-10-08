@@ -39,6 +39,12 @@ final class AppController: NSObject {
   private var hotkeys: HotkeyCenter?
   private var welcome: WelcomeWindowController?
   private var settings: SettingsWindowController?
+  /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
+  private var isRecordingKeys = false
+  /// Chords that another app held at the last registration.
+  private var takenChords: Set<KeyChord> = []
+  /// The open alert of the Hotkeys tab. It lives here, so a settings refresh keeps it.
+  private var keysAlert: KeysAlert?
   /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
   /// not start a second engine.
   private var isStarting = false
@@ -228,6 +234,10 @@ final class AppController: NSObject {
   /// Registers `keymap`, replacing any earlier registration.
   private func startHotkeys(_ keymap: [KeyChord: Command], engine: Engine) {
     hotkeys?.unregisterAll()
+    // A recorder needs the keys. `recordsKeys(false)` registers again.
+    guard !isRecordingKeys else {
+      return
+    }
     let center = HotkeyCenter { [weak self, weak engine] command in
       gridlockLog("hotkey: \(command)")
       switch command {
@@ -238,6 +248,7 @@ final class AppController: NSObject {
       }
     }
     let failed = center.register(keymap)
+    takenChords = Set(failed)
     if !failed.isEmpty {
       gridlockLog("hotkeys: taken by another app: \(failed.map(\.description).sorted())")
     }
@@ -256,6 +267,8 @@ final class AppController: NSObject {
   /// A layout edit stays while its workspace's TOML layout is unchanged; otherwise the TOML layout
   /// wins and the menu says so. Windows in removed cells move to a cell that remains.
   private func configChanged(_ isChanged: Bool) {
+    // The Hotkeys tab reads `loader.config`, so it follows the file also while nothing is managed.
+    refreshSettings()
     if case .invalid(let message) = loader.status {
       configNotice = nil
       gridlockLog("config: reload rejected: \(message)")
@@ -588,7 +601,8 @@ final class AppController: NSObject {
       fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
       splitsBrowserTabs: applied.splitBrowserTabs,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
-      managedApps: applied.managedApps, ignoredApps: applied.ignoredApps)
+      managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
+      keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
 
   private func refreshSettings() {
@@ -625,6 +639,20 @@ final class AppController: NSObject {
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
       gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
+    case .bindKey(let command, let chord, let replacing):
+      editKeys(for: command) { try rebinding(command, to: chord, overrides: $0, replacing: replacing) }
+    case .resetKeys:
+      editKeys(for: nil) { _ in [:] }
+    case .recordsKeys(let isOn):
+      isRecordingKeys = isOn
+      if isOn {
+        hotkeys?.unregisterAll()
+      } else if let engine, engine.isManaging {
+        startHotkeys(applied.keymap, engine: engine)
+      }
+      gridlockLog("hotkeys: recorder \(isOn ? "listens, hotkeys off" : "done")")
+    case .dismissKeysAlert:
+      keysAlert = nil
     case .openConfig:
       loader.createTemplateIfMissing()
       NSWorkspace.shared.open(ConfigLoader.url)
@@ -636,6 +664,24 @@ final class AppController: NSObject {
       engine.map(dump)
     }
     refreshSettings()
+  }
+
+  /// Writes the `[keys]` table and reloads. A conflict or a failed write opens the tab's alert.
+  ///
+  /// - Parameters:
+  ///   - command: The command that the edit binds, for the conflict alert.
+  ///   - transform: Gets the `[keys]` table on disk and returns the new one.
+  private func editKeys(for command: String?, _ transform: ([String: String]) throws -> [String: String]) {
+    do {
+      try loader.editKeys(transform)
+      keysAlert = nil
+      reloadConfig()
+    } catch KeymapError.chordInUse(let chord, let owner) where command != nil {
+      keysAlert = .conflict(command: command ?? "", chord: chord, owner: owner)
+    } catch {
+      gridlockLog("config: hotkey not saved: \(error)")
+      keysAlert = .failed("\(error)")
+    }
   }
 
   private func setConfigKey(_ key: String, to value: String) {
@@ -697,6 +743,7 @@ final class AppController: NSObject {
   /// Stops input, then unhides every hidden window.
   private func stopManaging(completion: @escaping @MainActor () -> Void) {
     hotkeys?.unregisterAll()
+    takenChords = []
     tracker?.stop()
     guard let engine else {
       completion()

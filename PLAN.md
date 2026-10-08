@@ -427,3 +427,9 @@ M8 result (Gridlock window buttons, M8 done):
 - Each header starts with close, minimize, and zoom, in the macOS colours, with the symbol on hover. Close calls `Engine.close`, which presses the AX close button through the backend, so the app can still ask to save. Minimize shows the next tab, so the window stays in the cell as a background tab; it is off in a cell with one tab. Zoom sends `expand(.zoom)`, and a second click returns. The zoom control on the right of the header moved into this group.
 - End-to-end: new check "header minimize and zoom buttons". The window-close check now closes the window with the header close button. The fixture tab coordinates moved right by the 68-pt control group.
 
+Settings hotkeys result (branch `feat/settings-hotkeys`):
+
+- Settings has a Hotkeys tab for next and previous tab, move tab left, right, up, and down, and split h and v. Each row has a recorder and a remove button. "Reset to defaults" removes `[keys]`.
+- `chordText` writes a key press as canonical chord text. `rebinding` returns the new `[keys]` table: it unbinds the old chords of the command, drops overrides equal to the default, and throws `chordInUse` unless the caller names the owner to replace. `replacingTable` rewrites one TOML table. `editingKeys` validates the file before and after the edit.
+- The app reads `gridlock.toml` from disk for each edit and writes nothing when the file is invalid or changed meanwhile. Hotkeys are off while a recorder listens, because Carbon takes a registered chord first. A reload during recording does not register them. The recorder stops on capture, Escape, a tab change, window close, and loss of focus.
+- Unit tests: 9 new (144 total).

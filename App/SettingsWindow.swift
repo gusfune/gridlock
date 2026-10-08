@@ -2,6 +2,8 @@
 // of the menu. Prompt: "create a new settings window with tabs for cleaning up the drop menu, like
 // border radius, random tint, etc".
 import AppKit
+import Carbon.HIToolbox
+import GridlockHotkeys
 import SwiftUI
 
 /// The values the settings window shows. `AppController` builds them again after each change.
@@ -18,6 +20,20 @@ struct SettingsValues: Equatable {
   var managedApps: [String]?
   /// The `ignored-apps` list. It applies only when `managedApps` is `nil`.
   var ignoredApps: [String] = []
+  /// The `[keys]` table of `gridlock.toml`.
+  var keyOverrides: [String: String] = [:]
+  /// Chords that another app holds, so Gridlock could not register them.
+  var takenChords: Set<KeyChord> = []
+  /// The alert of the Hotkeys tab, or `nil`.
+  var keysAlert: KeysAlert?
+}
+
+/// An alert of the Hotkeys tab.
+enum KeysAlert: Equatable {
+  /// `chord` already runs `owner`. Replace binds it to `command` and unbinds `owner`.
+  case conflict(command: String, chord: String, owner: String)
+  /// The edit failed. Nothing was written.
+  case failed(String)
 }
 
 /// A request from the settings window. `AppController` writes the setting where it lives: the TOML
@@ -33,6 +49,15 @@ enum SettingsCommand {
   case showsWindowIDs(Bool)
   /// Turns management of one app on or off.
   case manages(bundleID: String, isOn: Bool)
+  /// Binds `command` to `chord` only. `nil` unbinds it. `replacing` is the command that the user
+  /// agreed to unbind when the chord already runs it.
+  case bindKey(command: String, chord: String?, replacing: String?)
+  /// Removes the `[keys]` table, so the default chords apply.
+  case resetKeys
+  /// `true` while a recorder listens. Gridlock removes its hotkeys meanwhile, because Carbon takes
+  /// a registered chord before the recorder sees it.
+  case recordsKeys(Bool)
+  case dismissKeysAlert
   case openConfig
   case reloadConfig
   case openLog
@@ -45,10 +70,87 @@ enum SettingsCommand {
 final class SettingsModel {
   var values: SettingsValues
   let perform: (SettingsCommand) -> Void
+  /// The command whose recorder listens, or `nil`. One recorder listens at a time.
+  private(set) var recordingCommand: String?
+  @ObservationIgnored private var monitor: Any?
 
   init(values: SettingsValues, perform: @escaping (SettingsCommand) -> Void) {
     self.values = values
     self.perform = perform
+  }
+
+  /// Starts the recorder of `command`. A recorder that listens already stops first.
+  func startRecording(_ command: String) {
+    stopRecording()
+    recordingCommand = command
+    perform(.recordsKeys(true))
+    monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      // AppKit calls local monitors on the main thread.
+      let (keyCode, flags) = (Int(event.keyCode), event.modifierFlags)
+      let isHandled = MainActor.assumeIsolated { self?.record(keyCode: keyCode, flags: flags) ?? false }
+      return isHandled ? nil : event
+    }
+  }
+
+  /// Stops the recorder that listens, if any, and gives Gridlock its hotkeys back.
+  func stopRecording() {
+    guard recordingCommand != nil else {
+      return
+    }
+    if let monitor {
+      NSEvent.removeMonitor(monitor)
+    }
+    monitor = nil
+    recordingCommand = nil
+    perform(.recordsKeys(false))
+  }
+
+  /// Handles one key press of the recorder. Returns `false` when no recorder listens.
+  ///
+  /// Escape cancels and Delete unbinds. A chord needs `ctrl`, `alt`, or `cmd`, because a key with
+  /// no modifier or with `shift` only would take typing from every app.
+  private func record(keyCode: Int, flags: NSEvent.ModifierFlags) -> Bool {
+    guard let command = recordingCommand else {
+      return false
+    }
+    let modifiers = Modifiers(flags)
+    if modifiers.isEmpty, keyCode == kVK_Escape {
+      stopRecording()
+      return true
+    }
+    if modifiers.isEmpty, keyCode == kVK_Delete || keyCode == kVK_ForwardDelete {
+      stopRecording()
+      perform(.bindKey(command: command, chord: nil, replacing: nil))
+      return true
+    }
+    guard !modifiers.subtracting(.shift).isEmpty,
+      let chord = chordText(keyCode: UInt32(keyCode), modifiers: modifiers)
+    else {
+      NSSound.beep()
+      return true
+    }
+    stopRecording()
+    perform(.bindKey(command: command, chord: chord, replacing: nil))
+    return true
+  }
+}
+
+extension Modifiers {
+  /// The chord modifiers of an AppKit key event.
+  fileprivate init(_ flags: NSEvent.ModifierFlags) {
+    self = []
+    if flags.contains(.control) {
+      insert(.control)
+    }
+    if flags.contains(.option) {
+      insert(.option)
+    }
+    if flags.contains(.shift) {
+      insert(.shift)
+    }
+    if flags.contains(.command) {
+      insert(.command)
+    }
   }
 }
 
@@ -67,6 +169,12 @@ final class SettingsWindowController {
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: SettingsView(model: model))
     window.center()
+    // A recorder stops when the window closes or loses focus, so the hotkeys always come back.
+    for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification] {
+      NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [model] _ in
+        MainActor.assumeIsolated { model.stopRecording() }
+      }
+    }
   }
 
   func show() {
@@ -83,6 +191,7 @@ private struct SettingsView: View {
     TabView {
       AppearanceTab(model: model).tabItem { Label("Appearance", systemImage: "paintbrush") }
       BehaviourTab(model: model).tabItem { Label("Behaviour", systemImage: "rectangle.split.2x1") }
+      HotkeysTab(model: model).tabItem { Label("Hotkeys", systemImage: "keyboard") }
       AdvancedTab(model: model).tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
     }
     .padding()
@@ -252,4 +361,130 @@ private struct AdvancedTab: View {
     }
     .formStyle(.grouped)
   }
+}
+
+/// The actions of the Hotkeys tab: command text and row title.
+private let hotkeyActions: [(command: String, title: String)] = [
+  ("tab:next", "Next tab"), ("tab:prev", "Previous tab"),
+  ("move:left", "Move tab left"), ("move:right", "Move tab right"),
+  ("move:up", "Move tab up"), ("move:down", "Move tab down"),
+  ("split:h", "Split side by side"), ("split:v", "Split top and bottom"),
+]
+
+/// The row title of `command`, or the command text for a command the tab does not list.
+private func actionTitle(_ command: String) -> String {
+  hotkeyActions.first { $0.command == command }?.title ?? command
+}
+
+private struct HotkeysTab: View {
+  let model: SettingsModel
+
+  var body: some View {
+    Form {
+      Section {
+        ForEach(hotkeyActions, id: \.command) { action in
+          LabeledContent(action.title) {
+            ShortcutRecorder(model: model, command: action.command, title: action.title)
+          }
+        }
+      } footer: {
+        Text(
+          "Click a shortcut, then press the new keys. Escape cancels, Delete removes. Saved to [keys] in gridlock.toml."
+        )
+        .foregroundStyle(.secondary)
+      }
+      Section {
+        Button("Reset to defaults") { model.perform(.resetKeys) }
+      }
+    }
+    .formStyle(.grouped)
+    .onDisappear { model.stopRecording() }
+    .alert(alertTitle, isPresented: isAlertShown, presenting: model.values.keysAlert) { alert in
+      switch alert {
+      case .conflict(let command, let chord, let owner):
+        Button("Replace") {
+          model.perform(.dismissKeysAlert)
+          model.perform(.bindKey(command: command, chord: chord, replacing: owner))
+        }
+        Button("Cancel", role: .cancel) { model.perform(.dismissKeysAlert) }
+      case .failed:
+        Button("OK") { model.perform(.dismissKeysAlert) }
+      }
+    } message: { alert in
+      switch alert {
+      case .conflict(_, let chord, let owner):
+        Text("\(chordSymbols(chord)) runs \(actionTitle(owner)). Replace it?")
+      case .failed(let message):
+        Text(message)
+      }
+    }
+  }
+
+  private var alertTitle: String {
+    if case .conflict? = model.values.keysAlert {
+      return "Shortcut in use"
+    }
+    return "Hotkey not saved"
+  }
+
+  /// Each alert button dismisses on its own, so a new alert from a Replace stays.
+  private var isAlertShown: Binding<Bool> {
+    Binding(get: { model.values.keysAlert != nil }, set: { _ in })
+  }
+}
+
+private struct ShortcutRecorder: View {
+  let model: SettingsModel
+  let command: String
+  let title: String
+
+  private var chord: String? { GridlockHotkeys.chord(for: command, overrides: model.values.keyOverrides) }
+  private var isRecording: Bool { model.recordingCommand == command }
+  private var isTaken: Bool {
+    chord.flatMap { try? parseChord($0) }.map(model.values.takenChords.contains) ?? false
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if isTaken {
+        Image(systemName: "exclamationmark.triangle")
+          .foregroundStyle(.yellow)
+          .help("Another app holds this shortcut.")
+          .accessibilityLabel("Another app holds this shortcut")
+      }
+      Button {
+        if isRecording {
+          model.stopRecording()
+        } else {
+          model.startRecording(command)
+        }
+      } label: {
+        Text(isRecording ? "Press keys…" : chord.map(chordSymbols) ?? "None")
+          .monospaced()
+          .frame(minWidth: 110, minHeight: 24)
+      }
+      .accessibilityLabel(
+        isRecording ? "\(title): recording, press the new keys" : "\(title): \(chord ?? "no shortcut")")
+      Button {
+        model.perform(.bindKey(command: command, chord: nil, replacing: nil))
+      } label: {
+        Image(systemName: "xmark.circle.fill")
+      }
+      .buttonStyle(.borderless)
+      .disabled(chord == nil)
+      .accessibilityLabel("Remove the \(title) shortcut")
+    }
+  }
+}
+
+/// `ctrl+alt+shift+left` as `⌃⌥⇧←`, the way macOS menus show shortcuts.
+private func chordSymbols(_ chord: String) -> String {
+  let symbols = [
+    "ctrl": "⌃", "control": "⌃", "alt": "⌥", "option": "⌥", "opt": "⌥", "shift": "⇧", "cmd": "⌘",
+    "command": "⌘", "left": "←", "right": "→", "up": "↑", "down": "↓", "tab": "⇥", "return": "↩",
+    "escape": "⎋", "space": "Space",
+  ]
+  return chord.lowercased().split(separator: "+", omittingEmptySubsequences: false)
+    .map { symbols[String($0)] ?? $0.uppercased() }
+    .joined()
 }
