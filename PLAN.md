@@ -491,7 +491,7 @@ Slots after apply:
 
 Entry points:
 
-- Menu: each display section gets "Apply blueprint" with one item per blueprint (custom first), and "Reset to config layout", which drops the override for the visible workspace. Reset is the undo.
+- Menu: each display section gets "Apply blueprint…", which opens a window centred on that display. The window shows a card per blueprint (custom first) with a preview, Apply, and "Reset to config layout". The choice applies to the workspace visible on that display. Reset is the undo.
 - Onboarding: a fourth page after permissions, "Pick a starting layout", with a preview per blueprint and a "Skip" button. The choice applies to the main display after the engine starts and the first window scan is done.
 - `BlueprintPreview` (SwiftUI) draws a `Layout` as rounded rectangles from `FrameMath`, with the icon of the first installed slot app in each cell. The onboarding page uses it. A settings pane can reuse it later.
 
