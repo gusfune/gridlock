@@ -1,4 +1,4 @@
-// AI-generated (Claude, Gridlock settings): a settings window with tabs that takes the settings out
+// AI-generated (Claude, Gridlock settings): a settings window with sections that takes the settings out
 // of the menu. Prompt: "create a new settings window with tabs for cleaning up the drop menu, like
 // border radius, random tint, etc".
 import AppKit
@@ -163,8 +163,8 @@ final class SettingsWindowController {
   init(model: SettingsModel) {
     self.model = model
     window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 480, height: 400),
-      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+      contentRect: NSRect(x: 0, y: 0, width: 700, height: 480),
+      styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
     window.title = "Gridlock Settings"
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: SettingsView(model: model))
@@ -184,18 +184,46 @@ final class SettingsWindowController {
   }
 }
 
+/// A section of the settings window, listed in the sidebar.
+private enum SettingsPane: String, CaseIterable, Identifiable {
+  case appearance = "Appearance"
+  case behaviour = "Behaviour"
+  case hotkeys = "Hotkeys"
+  case advanced = "Advanced"
+
+  var id: Self { self }
+
+  var symbol: String {
+    switch self {
+    case .appearance: "paintbrush"
+    case .behaviour: "rectangle.split.2x1"
+    case .hotkeys: "keyboard"
+    case .advanced: "wrench.and.screwdriver"
+    }
+  }
+}
+
+/// A sidebar of sections on the left and the selected section on the right, like System Settings.
 private struct SettingsView: View {
   let model: SettingsModel
+  @State private var pane: SettingsPane? = .appearance
 
   var body: some View {
-    TabView {
-      AppearanceTab(model: model).tabItem { Label("Appearance", systemImage: "paintbrush") }
-      BehaviourTab(model: model).tabItem { Label("Behaviour", systemImage: "rectangle.split.2x1") }
-      HotkeysTab(model: model).tabItem { Label("Hotkeys", systemImage: "keyboard") }
-      AdvancedTab(model: model).tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+    NavigationSplitView {
+      List(SettingsPane.allCases, selection: $pane) { pane in
+        Label(pane.rawValue, systemImage: pane.symbol).tag(pane)
+      }
+      .navigationSplitViewColumnWidth(180)
+      .toolbar(removing: .sidebarToggle)
+    } detail: {
+      switch pane ?? .appearance {
+      case .appearance: AppearanceTab(model: model)
+      case .behaviour: BehaviourTab(model: model)
+      case .hotkeys: HotkeysTab(model: model)
+      case .advanced: AdvancedTab(model: model)
+      }
     }
-    .padding()
-    .frame(width: 480, height: 400)
+    .frame(width: 700, height: 480)
   }
 }
 
