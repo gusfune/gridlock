@@ -1,4 +1,5 @@
 import CoreGraphics
+import GridlockAX
 import GridlockCore
 import Testing
 
@@ -19,6 +20,8 @@ private final class FakeBackend: WindowBackend {
   /// The title-bar buttons relative to the window origin. A window not in the map has none.
   var buttons: [WindowID: CGRect] = [:]
   private var pending: [@MainActor () -> Void] = []
+  /// Tab moves the engine asked for. A test answers them with `answerDetach`.
+  private(set) var detaches: [(window: WindowID, completion: @MainActor @Sendable (TabDetach) -> Void)] = []
 
   func setFrame(
     _ frame: CGRect, of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void
@@ -75,6 +78,17 @@ private final class FakeBackend: WindowBackend {
     }
   }
 
+  func detachTab(
+    of window: WindowID, bundleID: String, completion: @escaping @MainActor @Sendable (TabDetach) -> Void
+  ) {
+    detaches.append((window, completion))
+  }
+
+  /// Answers the oldest open tab move.
+  func answerDetach(_ result: TabDetach) {
+    detaches.removeFirst().completion(result)
+  }
+
   /// Runs queued completions, including those queued by earlier completions.
   func flush() {
     while !pending.isEmpty {
@@ -98,7 +112,7 @@ private let inCode = CGPoint(x: 100, y: 100)
 private let inChat = CGPoint(x: 700, y: 100)
 
 @MainActor
-private func makeEngine() throws -> (Engine, FakeBackend) {
+private func makeEngine(rules extra: [Rule] = []) throws -> (Engine, FakeBackend) {
   let state = State(
     settings: FrameSettings(gap: 8, headerHeight: 24),
     displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
@@ -108,7 +122,7 @@ private func makeEngine() throws -> (Engine, FakeBackend) {
         tabbedCells: ["code"]),
       Workspace(name: "mail", display: "main", layout: try parseLayout("cell:inbox")),
     ],
-    rules: [try Rule(app: "com.tinyspeck.slackmacgap", target: .cell(workspace: nil, cell: "chat"))])
+    rules: [try Rule(app: "com.tinyspeck.slackmacgap", target: .cell(workspace: nil, cell: "chat"))] + extra)
   let backend = FakeBackend()
   return (Engine(state: state, backend: backend), backend)
 }
@@ -502,4 +516,106 @@ struct EngineTests {
     backend.flush()
     #expect(backend.frames[1] == codeWindow)
   }
+
+  // MARK: Browser tab split
+
+  @Test("a split of a browser window moves the new tab window to the new cell")
+  func tabSplit() throws {
+    let (engine, backend) = try makeEngine(rules: [try Rule(app: chrome, title: "^w9$", target: .float)])
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    backend.flush()
+    engine.send(.split(.horizontal))
+    #expect(backend.detaches.map(\.window) == [1])
+    #expect(engine.state.workspaces[0].layout.cellIDs == ["code", "chat"])
+    // The new window appears before the browser reports, and waits despite the float rule.
+    engine.windowAppeared(snapshot(9, pid: 200, app: chrome))
+    #expect(engine.state.cell(of: 9) == nil && !engine.state.floating.contains(9))
+    backend.answerDetach(.moved(9))
+    #expect(engine.state.cell(of: 1) == code)
+    #expect(engine.state.cell(of: 9) == CellRef(workspace: "dev", cell: "code-2"))
+    #expect(engine.state.focus == CellRef(workspace: "dev", cell: "code-2"))
+  }
+
+  @Test("a new tab window that appears after the report goes to the new cell")
+  func tabSplitLateWindow() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    engine.send(.split(.vertical))
+    backend.answerDetach(.moved(9))
+    #expect(engine.state.cell(of: 9) == nil)
+    engine.windowAppeared(snapshot(8, pid: 200, app: chrome))
+    #expect(engine.state.cell(of: 8) == nil)
+    engine.windowAppeared(snapshot(9, pid: 200, app: chrome))
+    #expect(engine.state.cell(of: 9) == CellRef(workspace: "dev", cell: "code-2"))
+    // The unrelated window waited, then got normal placement.
+    #expect(engine.state.cell(of: 8) != nil && engine.state.cell(of: 8) != engine.state.cell(of: 9))
+  }
+
+  @Test("a browser window with one tab splits like any window")
+  func tabSplitNotMoved() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    engine.send(.split(.horizontal))
+    backend.answerDetach(.notMoved)
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "dev", cell: "code-2"))
+  }
+
+  @Test("an unconfirmed tab move does not split, and held windows get normal placement")
+  func tabSplitUnconfirmed() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    engine.send(.split(.horizontal))
+    engine.windowAppeared(snapshot(9, pid: 200, app: chrome))
+    backend.answerDetach(.unconfirmed)
+    #expect(engine.state.cell(of: 9) != nil)
+    #expect(engine.state.cell(of: 1) == code)
+  }
+
+  @Test("other apps, the off switch, and a second split during a tab move split at once")
+  func tabSplitPlain() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.send(.split(.horizontal))
+    #expect(backend.detaches.isEmpty)
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "dev", cell: "code-2"))
+
+    let (off, offBackend) = try makeEngine()
+    off.splitsBrowserTabs = false
+    off.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    off.send(.split(.horizontal))
+    #expect(offBackend.detaches.isEmpty)
+    #expect(off.state.cell(of: 1) == CellRef(workspace: "dev", cell: "code-2"))
+  }
+
+  @Test("a held window that closes is not placed, and a quit browser cancels the split")
+  func tabSplitLifecycle() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    engine.send(.split(.horizontal))
+    engine.windowAppeared(snapshot(8, pid: 200, app: chrome))
+    backend.gone.insert(8)
+    engine.windowGone(8)
+    engine.appTerminated(pid: 200)
+    backend.answerDetach(.moved(9))
+    #expect(engine.state.cell(of: 8) == nil)
+    #expect(!engine.state.workspaces[0].layout.cellIDs.contains("code-2"))
+  }
+
+  @Test("the split ends when the new tab window does not appear in time")
+  func tabSplitTimeout() async throws {
+    let (engine, backend) = try makeEngine()
+    engine.tabWindowTimeout = .milliseconds(10)
+    engine.windowAppeared(snapshot(1, pid: 200, app: chrome))
+    engine.send(.split(.horizontal))
+    backend.answerDetach(.moved(9))
+    let target = CellRef(workspace: "dev", cell: "code-2")
+    #expect(engine.state.focus == target && engine.state.contents(of: target)?.windows.isEmpty != false)
+    try await Task.sleep(for: .milliseconds(100))
+    // No split holds windows now, so a late browser window gets normal placement at once.
+    engine.windowAppeared(snapshot(7, pid: 200, app: chrome))
+    #expect(engine.state.cell(of: 7) != nil)
+    #expect(engine.state.cell(of: 1) == code)
+  }
 }
+
+private let chrome = "com.google.Chrome"

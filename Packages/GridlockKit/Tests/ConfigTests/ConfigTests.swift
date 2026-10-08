@@ -326,4 +326,11 @@ struct TomlEditTests {
     #expect(try parseConfig(edited).roundedCorners == false)
     #expect(try parseConfig("").roundedCorners)
   }
+
+  @Test("reads split-browser-tabs, on by default")
+  func splitBrowserTabs() throws {
+    #expect(try parseConfig("").splitBrowserTabs)
+    #expect(try parseConfig("split-browser-tabs = false\n").splitBrowserTabs == false)
+    #expect(throws: ConfigError.self) { try parseConfig("split-browser-tabs = 1\n") }
+  }
 }

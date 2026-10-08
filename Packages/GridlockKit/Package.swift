@@ -29,7 +29,8 @@ let package = Package(
       path: "Tests/ConfigTests"),
     .testTarget(name: "GridlockCoreTests", dependencies: ["GridlockCore"], path: "Tests/CoreTests"),
     .testTarget(
-      name: "GridlockEngineTests", dependencies: ["GridlockEngine", "GridlockCore"], path: "Tests/EngineTests"
+      name: "GridlockEngineTests", dependencies: ["GridlockEngine", "GridlockCore", "GridlockAX"],
+      path: "Tests/EngineTests"
     ),
     .testTarget(
       name: "GridlockHotkeysTests", dependencies: ["GridlockHotkeys", "GridlockCore"],

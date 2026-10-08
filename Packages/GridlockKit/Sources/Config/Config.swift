@@ -37,6 +37,8 @@ public struct Config: Sendable, Equatable {
   public let roundedCorners: Bool
   /// `true` fills the corner cut-outs of windows with their own colours. Needs Screen Recording.
   public let cornerFill: Bool
+  /// `true` makes a split of a browser window with more than one tab move only the active tab.
+  public let splitBrowserTabs: Bool
 
   /// The config without a `gridlock.toml`.
   public static let defaults: Config = {
@@ -88,6 +90,7 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   let headerHeight = try top.number("header-height", default: 24, range: 0...200)
   let roundedCorners = try top.bool("rounded-corners") ?? true
   let cornerFill = try top.bool("corner-fill") ?? false
+  let splitBrowserTabs = try top.bool("split-browser-tabs") ?? true
   let layout = try top.layout("layout") ?? defaultLayout
   let perDisplay = try top.integer("workspaces-per-display", default: 3, range: 1...9)
   let managedApps = try top.strings("managed-apps")
@@ -129,7 +132,9 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   return Config(
     settings: FrameSettings(gap: gap, headerHeight: headerHeight), layout: layout,
     workspacesPerDisplay: perDisplay, workspaces: workspaces, rules: rules, keymap: keymap,
-    managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners, cornerFill: cornerFill
+    managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners,
+    cornerFill: cornerFill,
+    splitBrowserTabs: splitBrowserTabs
   )
 }
 

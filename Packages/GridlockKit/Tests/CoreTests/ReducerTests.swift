@@ -150,6 +150,17 @@ struct ReducerTests {
     #expect(after.count == 2)
   }
 
+  @Test("a split that does not move the window focuses the new empty cell")
+  func splitKeepsWindow() throws {
+    let start = reduce(try makeState(), .windowAppeared(window(1))).0
+    let source = try #require(start.cell(of: 1))
+    let state = reduce(start, .split(.horizontal, movesWindow: false)).0
+    let target = try #require(state.focus)
+    #expect(target != source)
+    #expect(state.cell(of: 1) == source)
+    #expect(state.contents(of: target)?.windows.isEmpty == true)
+  }
+
   @Test("remove empty cells keeps filled cells and one cell per workspace")
   func removeEmptyCells() throws {
     var state = reduce(try makeState(), .windowAppeared(window(1))).0
