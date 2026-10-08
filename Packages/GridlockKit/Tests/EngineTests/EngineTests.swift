@@ -517,6 +517,72 @@ struct EngineTests {
     #expect(backend.frames[1] == codeWindow)
   }
 
+  @Test("a hidden app's tab is not active; the nearest visible tab takes its place")
+  func hiddenApp() throws {
+    let (engine, backend) = try makeEngine()
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, pid: 200, app: chrome))
+    backend.flush()
+    #expect(engine.state.contents(of: code)?.windows == [1, 2])
+    #expect(engine.state.contents(of: code)?.active == 2)
+
+    engine.appHidden(pid: 200)
+    #expect(engine.state.contents(of: code)?.active == 1)
+    #expect(backend.raises.last == 1)
+    var header = try #require(engine.headers.first { $0.cell == code })
+    #expect(header.tabs.map(\.isHidden) == [false, true])
+    #expect(header.activeWindow == 1)
+
+    // With every tab hidden, the cell shows no active tab.
+    engine.appHidden(pid: 100)
+    header = try #require(engine.headers.first { $0.cell == code })
+    #expect(header.activeWindow == nil && header.windowFrame == nil)
+
+    engine.appUnhidden(pid: 100)
+    header = try #require(engine.headers.first { $0.cell == code })
+    #expect(header.activeWindow == 1)
+  }
+
+  @Test("the audit puts back a window that moved with no event, but not a hidden one")
+  func audit() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    backend.frames[1] = elsewhere
+    engine.audit()
+    backend.flush()
+    #expect(backend.frames[1] == codeWindow)
+
+    engine.appHidden(pid: 100)
+    backend.frames[1] = elsewhere
+    engine.audit()
+    backend.flush()
+    #expect(backend.frames[1] == elsewhere)
+    // Shown again, the app's windows are checked at once.
+    engine.appUnhidden(pid: 100)
+    backend.flush()
+    #expect(backend.frames[1] == codeWindow)
+  }
+
+  @Test("the audit puts a window the engine gave up on back in its cell after the retry delay")
+  func auditRetry() throws {
+    let (engine, backend) = try makeEngine()
+    engine.auditRetryDelay = .zero
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    for _ in 0...Engine.maxSnapBacks {
+      engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
+      backend.flush()
+    }
+    backend.frames[1] = elsewhere
+    let writes = backend.writes.count
+    engine.audit()
+    backend.flush()
+    #expect(backend.writes.count == writes + 1)
+    #expect(backend.frames[1] == codeWindow)
+  }
+
   // MARK: Browser tab split
 
   @Test("a split of a browser window moves the new tab window to the new cell")

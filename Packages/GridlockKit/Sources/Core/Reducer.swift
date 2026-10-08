@@ -11,6 +11,9 @@ public enum Event: Sendable, Hashable {
   case windowGone(WindowID)
   /// The OS focused a window. A managed window becomes the active tab and its cell gets focus.
   case windowFocused(WindowID)
+  /// Makes a window the active tab of its cell with no focus change, for a tab that takes the place
+  /// of a hidden app's window.
+  case showTab(WindowID)
   /// A native tab (`new`) took the place of `old` at the same frame (M0 finding 8).
   /// `new` keeps the tab slot of `old`.
   case windowReplaced(old: WindowID, new: WindowID)
@@ -110,6 +113,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.removeWindow(window)
   case .windowFocused(let window):
     next.focusWindow(window)
+  case .showTab(let window):
+    raises = next.showTab(window)
   case .windowReplaced(let old, let new):
     if let ref = next.cell(of: old), next.cell(of: new) == nil {
       next.update(ref) { $0.replace(old, with: new) }
@@ -235,6 +240,14 @@ extension State {
       activeWorkspaces[workspaces[index].display] = ref.workspace
     }
     focus = ref
+  }
+
+  fileprivate mutating func showTab(_ window: WindowID) -> [WindowID] {
+    guard let ref = cell(of: window) else {
+      return []
+    }
+    update(ref) { $0.activate(window) }
+    return isActive(ref.workspace) ? [window] : []
   }
 
   fileprivate mutating func focusCell(_ ref: CellRef) -> [WindowID] {

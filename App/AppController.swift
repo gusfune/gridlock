@@ -61,6 +61,12 @@ final class AppController: NSObject {
     center.addObserver(
       self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification,
       object: nil)
+    for (name, selector) in [
+      (NSWorkspace.didHideApplicationNotification, #selector(appHidden(_:))),
+      (NSWorkspace.didUnhideApplicationNotification, #selector(appUnhidden(_:))),
+    ] {
+      center.addObserver(self, selector: selector, name: name, object: nil)
+    }
     NotificationCenter.default.addObserver(
       self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification,
       object: nil)
@@ -179,6 +185,7 @@ final class AppController: NSObject {
     engine.splitsBrowserTabs = config.splitBrowserTabs
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     engine.start()
+    startAudits()
     startHotkeys(config.keymap, engine: engine)
     spaceChanged()
     tracker.start()
@@ -189,6 +196,20 @@ final class AppController: NSObject {
     Task { @MainActor [weak self] in
       try? await Task.sleep(for: Self.emptyCellDelay)
       self?.engine?.send(.removeEmptyCells)
+    }
+  }
+
+  /// Calls `Engine.audit` every `Engine.auditInterval`, so a window that left its cell with no
+  /// move event goes back. The audit does nothing after `restoreAll`.
+  private func startAudits() {
+    Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: Engine.auditInterval)
+        guard let engine = self?.engine else {
+          return
+        }
+        engine.audit()
+      }
     }
   }
 
@@ -332,6 +353,18 @@ final class AppController: NSObject {
 
   /// An activated app brings its windows above the header panels. Its windows that Gridlock missed
   /// (not on screen at launch) join the grid now.
+  @objc private func appHidden(_ note: Notification) {
+    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+      engine?.appHidden(pid: app.processIdentifier)
+    }
+  }
+
+  @objc private func appUnhidden(_ note: Notification) {
+    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+      engine?.appUnhidden(pid: app.processIdentifier)
+    }
+  }
+
   @objc private func appActivated(_ note: Notification) {
     overlay?.scheduleReorder()
     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
