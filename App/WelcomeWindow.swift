@@ -253,47 +253,11 @@ private struct LayoutPage: View {
       Text("Gridlock applies it to your main display and moves open windows into the cells of their apps.")
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      ScrollView {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-          ForEach(blueprints, id: \.name) { blueprint in
-            choice(blueprint.name, blueprint.summary, isSelected: chosen == blueprint.name) {
-              BlueprintPreview(layout: blueprint.layout, isSelected: chosen == blueprint.name)
-            } action: {
-              chosen = blueprint.name
-            }
-          }
-        }
-      }
+      BlueprintGrid(blueprints: blueprints, chosen: $chosen)
       Button("Keep my layout") { chosen = nil }
         .buttonStyle(.link)
         .accessibilityAddTraits(chosen == nil ? .isSelected : [])
     }
-  }
-
-  private func choice(
-    _ title: String, _ summary: String, isSelected: Bool, @ViewBuilder preview: () -> some View,
-    action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      VStack(alignment: .leading, spacing: 4) {
-        preview()
-        Text(title).font(.headline)
-        Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(8)
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-      .background(
-        RoundedRectangle(cornerRadius: 8)
-          .strokeBorder(
-            isSelected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: isSelected ? 2 : 1)
-      )
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .focusable()
-    .accessibilityLabel("\(title): \(summary)")
-    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 }
 

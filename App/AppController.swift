@@ -39,6 +39,7 @@ final class AppController: NSObject {
   private var hotkeys: HotkeyCenter?
   private var welcome: WelcomeWindowController?
   private var settings: SettingsWindowController?
+  private var blueprintWindow: BlueprintWindowController?
   /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
   private var isRecordingKeys = false
   /// Chords that another app held at the last registration.
@@ -528,8 +529,10 @@ final class AppController: NSObject {
         ratio.indentationLevel = 1
         items.append(ratio)
       }
-      if let visible, !isPaused {
-        let blueprints = blueprintItem(workspace: visible)
+      if visible != nil, !isPaused {
+        let blueprints = item("Apply blueprint…", #selector(showBlueprints(_:)))
+        blueprints.representedObject = BlueprintTarget(
+          display: display.id, name: "\(place): \(screens[display.id] ?? "display")")
         blueprints.indentationLevel = 1
         items.append(blueprints)
       }
@@ -614,39 +617,31 @@ final class AppController: NSObject {
     engine?.send(.setRatios(workspace: choice.workspace, ratios: [choice.ratio, 1 - choice.ratio]))
   }
 
-  /// "Apply blueprint" of one workspace: every blueprint of the config, then a reset to the TOML
-  /// layout. The engine saves the result with the workspace's layout edits.
-  private func blueprintItem(workspace: String) -> NSMenuItem {
-    let submenu = NSMenu()
-    for blueprint in applied.blueprints {
-      let entry = item(blueprint.name, #selector(applyBlueprint(_:)))
-      entry.representedObject = BlueprintChoice(workspace: workspace, blueprint: blueprint)
-      entry.toolTip = blueprint.summary.isEmpty ? nil : blueprint.summary
-      submenu.addItem(entry)
-    }
-    submenu.addItem(.separator())
-    let reset = item("Reset to config layout", #selector(resetLayout(_:)))
-    reset.representedObject = workspace
-    submenu.addItem(reset)
-    let parent = NSMenuItem(title: "Apply blueprint", action: nil, keyEquivalent: "")
-    parent.submenu = submenu
-    return parent
-  }
-
-  @objc private func applyBlueprint(_ sender: NSMenuItem) {
-    guard let choice = sender.representedObject as? BlueprintChoice else {
+  /// Opens the blueprint window on the display of the menu section. The choice applies to the
+  /// workspace that is visible on that display when the user clicks Apply.
+  @objc private func showBlueprints(_ sender: NSMenuItem) {
+    guard let target = sender.representedObject as? BlueprintTarget else {
       return
     }
-    engine?.applyBlueprint(choice.blueprint, to: choice.workspace)
-  }
-
-  @objc private func resetLayout(_ sender: NSMenuItem) {
-    guard let workspace = sender.representedObject as? String else {
-      return
-    }
-    engine?.send(
-      .applyLayout(
-        workspace: workspace, layout: applied.baseLayout(of: workspace), slots: [:], placements: [:]))
+    let display = target.display
+    let visibleWorkspace = { [weak self] in self?.engine?.state.activeWorkspaces[display] }
+    blueprintWindow = BlueprintWindowController(
+      blueprints: applied.blueprints, displayName: target.name,
+      screen: NSScreen.screens.first { displayID(of: $0) == display },
+      onApply: { [weak self] blueprint in
+        if let workspace = visibleWorkspace() {
+          self?.engine?.applyBlueprint(blueprint, to: workspace)
+        }
+      },
+      onReset: { [weak self] in
+        guard let self, let workspace = visibleWorkspace() else {
+          return
+        }
+        engine?.send(
+          .applyLayout(
+            workspace: workspace, layout: applied.baseLayout(of: workspace), slots: [:], placements: [:]))
+      })
+    blueprintWindow?.show()
   }
 
   /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
@@ -954,16 +949,18 @@ extension AppController: NSApplicationDelegate {
   }
 }
 
-/// A split ratio menu choice for one workspace.
-private final class BlueprintChoice: NSObject {
-  let workspace: String
-  let blueprint: Blueprint
+/// The display of an "Apply blueprint…" menu item, with its menu name.
+private final class BlueprintTarget: NSObject {
+  let display: DisplayID
+  let name: String
 
-  init(workspace: String, blueprint: Blueprint) {
-    self.workspace = workspace
-    self.blueprint = blueprint
+  init(display: DisplayID, name: String) {
+    self.display = display
+    self.name = name
   }
 }
+
+/// A split ratio menu choice for one workspace.
 
 private final class RatioChoice: NSObject {
   let workspace: String
