@@ -29,6 +29,8 @@ public struct Config: Sendable, Equatable {
   public let rules: [Rule]
   /// The default keymap with the `[keys]` overrides.
   public let keymap: [KeyChord: Command]
+  /// The `[keys]` table as written, chord text to command text. The settings window edits it.
+  public let keyOverrides: [String: String]
   /// The apps Gridlock manages. `nil` means all regular apps.
   public let managedApps: [String]?
   /// Apps Gridlock never manages, also when `managedApps` is `nil`.
@@ -132,6 +134,7 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   return Config(
     settings: FrameSettings(gap: gap, headerHeight: headerHeight), layout: layout,
     workspacesPerDisplay: perDisplay, workspaces: workspaces, rules: rules, keymap: keymap,
+    keyOverrides: keys,
     managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners,
     cornerFill: cornerFill,
     splitBrowserTabs: splitBrowserTabs
