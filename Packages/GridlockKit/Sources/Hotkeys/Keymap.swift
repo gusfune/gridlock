@@ -101,6 +101,8 @@ public enum KeymapError: Error, Equatable {
   case invalidCommand(chord: String, command: String)
   /// Two chord texts, such as `alt+left` and `option+left`, name the same keys.
   case duplicateChord(String)
+  /// `chord` already runs `command`. The settings window asks before it replaces the binding.
+  case chordInUse(chord: String, command: String)
 }
 
 /// Merges `overrides` into `defaults` and parses the result. An override command `none` removes
@@ -123,4 +125,55 @@ public func parseKeymap(_ defaults: [String: String], overrides: [String: String
     keymap[chord] = parsed
   }
   return keymap
+}
+
+/// The chord text that runs `command` with `overrides` applied, or `nil` when the command is unbound.
+/// The first chord text in sort order wins when several chords run the command.
+public func chord(for command: String, overrides: [String: String]) -> String? {
+  defaultKeymap.merging(overrides) { _, override in override }
+    .filter { $0.value == command }
+    .keys.sorted().first
+}
+
+/// Binds `command` to `chord` only, and returns the new `[keys]` overrides.
+///
+/// Every other chord of `command` gets `none`. An override equal to its default is dropped, so a
+/// rebind back to the default leaves no override. Chords compare as keys, so `alt+x` and `option+x`
+/// are the same chord.
+///
+/// - Parameters:
+///   - command: The command text, such as `move:left`.
+///   - chord: The new chord text. `nil` leaves the command unbound.
+///   - overrides: The current `[keys]` table.
+///   - replacing: The command that the caller agreed to unbind when `chord` already runs it.
+/// - Returns: The new `[keys]` table.
+/// - Throws: `KeymapError.invalidChord` for a chord that does not parse.
+///   `KeymapError.chordInUse` when `chord` runs another command than `replacing`.
+public func rebinding(
+  _ command: String, to chord: String?, overrides: [String: String], replacing: String? = nil
+) throws -> [String: String] {
+  var merged = defaultKeymap.merging(overrides) { _, override in override }
+  if let chord {
+    guard let target = try? parseChord(chord) else {
+      throw KeymapError.invalidChord(chord)
+    }
+    let owners = merged.filter { text, owner in
+      owner != "none" && owner != command && (try? parseChord(text)) == target
+    }
+    for (text, owner) in owners.sorted(by: { $0.key < $1.key }) {
+      guard owner == replacing else {
+        throw KeymapError.chordInUse(chord: chord, command: owner)
+      }
+      merged[text] = "none"
+    }
+  }
+  for (text, bound) in merged where bound == command {
+    merged[text] = "none"
+  }
+  if let chord {
+    merged[chord] = command
+  }
+  return merged.filter { text, bound in
+    defaultKeymap[text] != bound && !(defaultKeymap[text] == nil && bound == "none")
+  }
 }

@@ -93,4 +93,69 @@ struct KeymapTests {
     #expect(parseCommand("config:reload") == .reload)
     #expect(parseCommand("config:other") == nil)
   }
+
+  @Test("chordText writes every key so that parseChord reads it back")
+  func chordTextRoundTrip() throws {
+    for name in ["a", "z", "0", "9", "-", "\\", "`", "left", "tab", "return", "escape", "space"] {
+      let chord = try parseChord("ctrl+alt+\(name)")
+      let text = try #require(chordText(keyCode: chord.keyCode, modifiers: chord.modifiers))
+      #expect(text == "ctrl+alt+\(name)")
+      #expect(try parseChord(text) == chord)
+    }
+    #expect(
+      chordText(keyCode: UInt32(kVK_Tab), modifiers: [.command, .shift, .option, .control])
+        == "ctrl+alt+shift+cmd+tab")
+    #expect(chordText(keyCode: UInt32(kVK_F13), modifiers: [.control]) == nil)
+  }
+
+  @Test("rebinding moves a command to a new chord and unbinds its old chords")
+  func rebind() throws {
+    let overrides = try rebinding("move:right", to: "ctrl+cmd+right", overrides: [:])
+    #expect(overrides == ["ctrl+alt+right": "none", "ctrl+cmd+right": "move:right"])
+    #expect(chord(for: "move:right", overrides: overrides) == "ctrl+cmd+right")
+    #expect(
+      try parseKeymap(defaultKeymap, overrides: overrides)[try parseChord("ctrl+cmd+right")]
+        == .event(.moveTab(.right)))
+  }
+
+  @Test("rebinding to nil unbinds, and back to the default drops the override")
+  func unbindAndReset() throws {
+    let unbound = try rebinding("split:v", to: nil, overrides: [:])
+    #expect(unbound == ["ctrl+alt+-": "none"])
+    #expect(chord(for: "split:v", overrides: unbound) == nil)
+    let moved = try rebinding("split:v", to: "ctrl+cmd+v", overrides: [:])
+    #expect(try rebinding("split:v", to: "ctrl+alt+-", overrides: moved) == [:])
+  }
+
+  @Test("rebinding keeps unrelated overrides")
+  func keepsOthers() throws {
+    let overrides = try rebinding("tab:next", to: "ctrl+cmd+n", overrides: ["ctrl+cmd+z": "expand:zoom"])
+    #expect(overrides["ctrl+cmd+z"] == "expand:zoom")
+  }
+
+  @Test("a chord in use throws until the caller replaces that owner")
+  func conflicts() throws {
+    #expect(throws: KeymapError.chordInUse(chord: "ctrl+alt+-", command: "split:v")) {
+      try rebinding("split:h", to: "ctrl+alt+-", overrides: [:])
+    }
+    let replaced = try rebinding("split:h", to: "ctrl+alt+-", overrides: [:], replacing: "split:v")
+    #expect(chord(for: "split:h", overrides: replaced) == "ctrl+alt+-")
+    #expect(chord(for: "split:v", overrides: replaced) == nil)
+    // The owner changed between the alert and the confirmation.
+    let changed = ["ctrl+alt+-": "expand:zoom"]
+    #expect(throws: KeymapError.chordInUse(chord: "ctrl+alt+-", command: "expand:zoom")) {
+      try rebinding("split:h", to: "ctrl+alt+-", overrides: changed, replacing: "split:v")
+    }
+  }
+
+  @Test("conflicts compare keys, so alias chord texts collide")
+  func aliasConflict() throws {
+    #expect(throws: KeymapError.chordInUse(chord: "option+ctrl+left", command: "move:left")) {
+      try rebinding("tab:next", to: "option+ctrl+left", overrides: [:])
+    }
+    let overrides = try rebinding("tab:next", to: "option+ctrl+left", overrides: [:], replacing: "move:left")
+    #expect(
+      try parseKeymap(defaultKeymap, overrides: overrides)[try parseChord("ctrl+alt+left")]
+        == .event(.cycleTab(1)))
+  }
 }

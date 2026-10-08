@@ -67,6 +67,19 @@ public func parseChord(_ text: String) throws -> KeyChord {
   return KeyChord(keyCode: UInt32(code), modifiers: modifiers, description: text)
 }
 
+/// Writes `keyCode` and `modifiers` as chord text in the order `ctrl+alt+shift+cmd+<key>`, the
+/// form of `defaultKeymap`. Returns `nil` for a key that `parseChord` does not know.
+public func chordText(keyCode: UInt32, modifiers: Modifiers) -> String? {
+  guard let key = keyNames[Int(keyCode)] else {
+    return nil
+  }
+  let names: [(Modifiers, String)] = [
+    (.control, "ctrl"), (.option, "alt"), (.shift, "shift"), (.command, "cmd"),
+  ]
+  let parts = names.filter { modifiers.contains($0.0) }.map(\.1) + [key]
+  return parts.joined(separator: "+")
+}
+
 private let modifierNames: [String: Modifiers] = [
   "alt": .option, "option": .option, "opt": .option, "shift": .shift, "ctrl": .control,
   "control": .control, "cmd": .command, "command": .command,
@@ -86,3 +99,6 @@ private let keyCodes: [String: Int] = [
   "left": kVK_LeftArrow, "right": kVK_RightArrow, "up": kVK_UpArrow, "down": kVK_DownArrow,
   "tab": kVK_Tab, "space": kVK_Space, "return": kVK_Return, "escape": kVK_Escape,
 ]
+
+/// `keyCodes` the other way round, for `chordText`.
+private let keyNames: [Int: String] = Dictionary(uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
