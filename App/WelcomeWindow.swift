@@ -3,9 +3,11 @@
 // asks for all necessary permissions, then unblocks start when all are granted".
 import AppKit
 import GridlockAX
+import GridlockCore
 import SwiftUI
 
-/// Shows the onboarding window and calls `onFinish` when the user clicks "Start using Gridlock".
+/// Shows the onboarding window and calls `onFinish` with the chosen blueprint (or `nil` for none)
+/// when the user clicks "Start using Gridlock".
 ///
 /// The button stays disabled until every required permission is granted. The engine does not start
 /// before `onFinish`, so Gridlock never moves windows while the user reads the tour.
@@ -20,10 +22,12 @@ final class WelcomeWindowController {
   }
 
   private let window: NSWindow
-  private let onFinish: () -> Void
+  private let onFinish: (Blueprint?) -> Void
 
-  /// - Parameter step: the first page. A returning user who lost a permission starts at `.permissions`.
-  init(step: WelcomeStep, onFinish: @escaping () -> Void) {
+  /// - Parameters:
+  ///   - step: The first page. A returning user who lost a permission starts at `.permissions`.
+  ///   - blueprints: The choices of the layout page.
+  init(step: WelcomeStep, blueprints: [Blueprint], onFinish: @escaping (Blueprint?) -> Void) {
     self.onFinish = onFinish
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 560, height: 460),
@@ -34,7 +38,7 @@ final class WelcomeWindowController {
     window.isMovableByWindowBackground = true
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(
-      rootView: WelcomeView(step: step) { [weak self] in self?.finish() })
+      rootView: WelcomeView(step: step, blueprints: blueprints) { [weak self] in self?.finish($0) })
     window.center()
   }
 
@@ -44,16 +48,16 @@ final class WelcomeWindowController {
     window.makeKeyAndOrderFront(nil)
   }
 
-  private func finish() {
+  private func finish(_ blueprint: Blueprint?) {
     UserDefaults.standard.set(true, forKey: Self.completedKey)
     window.close()
-    onFinish()
+    onFinish(blueprint)
   }
 }
 
 /// The pages of the onboarding window, in order.
 enum WelcomeStep: Int, CaseIterable {
-  case welcome, tour, permissions
+  case welcome, tour, layout, permissions
 }
 
 /// One permission that the permissions page shows.
@@ -98,7 +102,10 @@ private func openPrivacyPane(_ anchor: String) {
 
 private struct WelcomeView: View {
   @State var step: WelcomeStep
-  let onFinish: () -> Void
+  let blueprints: [Blueprint]
+  let onFinish: (Blueprint?) -> Void
+  /// The blueprint name picked on the layout page. `nil` keeps the config layout.
+  @State private var chosen: String?
   /// IDs of the granted permissions. The window polls them once a second, because macOS sends no
   /// notification when the user changes a grant.
   @State private var granted: Set<String> = []
@@ -113,6 +120,7 @@ private struct WelcomeView: View {
         switch step {
         case .welcome: WelcomePage()
         case .tour: TourPage()
+        case .layout: LayoutPage(blueprints: blueprints, chosen: $chosen)
         case .permissions: PermissionsPage(granted: granted)
         }
       }
@@ -149,7 +157,7 @@ private struct WelcomeView: View {
           Button("Continue") { step = next }
             .keyboardShortcut(.defaultAction)
         } else {
-          Button("Start using Gridlock", action: onFinish)
+          Button("Start using Gridlock") { onFinish(blueprints.first { $0.name == chosen }) }
             .keyboardShortcut(.defaultAction)
             .disabled(!isReady)
             .help(isReady ? "" : "Allow Accessibility first")
@@ -230,6 +238,25 @@ private struct TourPage: View {
         }
       }
       Spacer()
+    }
+  }
+}
+
+/// Picks a starting blueprint for the main display. "Keep my layout" leaves the config layout.
+private struct LayoutPage: View {
+  let blueprints: [Blueprint]
+  @Binding var chosen: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Pick a starting layout").font(.title.bold())
+      Text("Gridlock applies it to your main display and moves open windows into the cells of their apps.")
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      BlueprintGrid(blueprints: blueprints, chosen: $chosen)
+      Button("Keep my layout") { chosen = nil }
+        .buttonStyle(.link)
+        .accessibilityAddTraits(chosen == nil ? .isSelected : [])
     }
   }
 }
