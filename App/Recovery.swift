@@ -38,6 +38,11 @@ final class StateStore {
   var leftovers: [StoredHide] = [] {
     didSet { write() }
   }
+  /// Layout edits of workspaces the Free edition does not plan. Kept apart from the live edits, so a
+  /// downgrade, a restart, or a disconnect does not lose them.
+  private(set) var gatedOverrides: [String: StoredLayout] = [:] {
+    didSet { write() }
+  }
   private var file: StateFile
   private var current: [StoredHide] = []
   private var pendingHints: [RestoreHint]
@@ -63,6 +68,23 @@ final class StateStore {
     pendingHints = loaded.hints
     file = loaded
     file.session = session
+    gatedOverrides = loaded.gatedLayoutOverrides
+  }
+
+  /// Adds edits to the archive. An entry already there wins: a crash during a release can leave a
+  /// collapsed layout in the live edits, and it must not replace the original edit.
+  func archive(_ overrides: [String: StoredLayout]) {
+    let next = overrides.merging(gatedOverrides) { _, archived in archived }
+    if next != gatedOverrides {
+      gatedOverrides = next
+    }
+  }
+
+  /// Removes the archived edits that a Pro plan used or rejected.
+  func consumeArchived(_ names: Set<String>) {
+    if !names.isDisjoint(with: gatedOverrides.keys) {
+      gatedOverrides = gatedOverrides.filter { !names.contains($0.key) }
+    }
   }
 
   /// Saves the engine's hide records. The engine calls this before every hide (write-ahead).
@@ -125,6 +147,7 @@ final class StateStore {
   private func write() {
     var next = file
     next.hidden = leftovers + current
+    next.gatedLayoutOverrides = gatedOverrides
     next.hints = liveHints + pendingHints.suffix(Self.maxPendingHints)
     guard next != file || !FileManager.default.fileExists(atPath: url.path) else {
       return

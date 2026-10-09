@@ -56,6 +56,8 @@ public struct StateFile: Codable, Sendable, Equatable {
   public var hints: [RestoreHint] = []
   /// The visible workspaces, left to right, with the focused one last.
   public var activeWorkspaces: [String] = []
+  /// Layout edits of workspaces that the Free edition does not plan. A Pro plan takes them back.
+  public var gatedLayoutOverrides: [String: StoredLayout] = [:]
 
   public init(session: Double) {
     self.session = session
@@ -70,6 +72,8 @@ public struct StateFile: Codable, Sendable, Equatable {
       try container.decodeIfPresent([String: StoredLayout].self, forKey: .layoutOverrides) ?? [:]
     hints = try container.decodeIfPresent([RestoreHint].self, forKey: .hints) ?? []
     activeWorkspaces = try container.decodeIfPresent([String].self, forKey: .activeWorkspaces) ?? []
+    gatedLayoutOverrides =
+      try container.decodeIfPresent([String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:]
   }
 }
 

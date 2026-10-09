@@ -42,6 +42,13 @@ final class AppController: NSObject {
   /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
   /// not start a second engine.
   private var isStarting = false
+  /// The product edition. Licensing is not wired yet, so Release builds run Pro. Debug builds read
+  /// `GRIDLOCK_EDITION`, then the menu toggle.
+  private var edition = AppController.launchEdition()
+  /// `true` while a release of unlicensed windows runs. Edition, config, and display changes wait.
+  private var isTransitioning = false
+  /// A change arrived during a release. `reconcile` runs once when the release is done.
+  private var needsReconcile = false
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
@@ -157,7 +164,7 @@ final class AppController: NSObject {
     let config = loader.config
     applied = config
     let displays = currentDisplays()
-    let plan = planWorkspaces(config, displays: displays, overrides: store.launch.layoutOverrides)
+    let plan = plan(config, displays: displays, overrides: store.launch.layoutOverrides)
     logDropped(plan)
     var state = State(
       settings: config.settings, displays: displays, workspaces: plan.workspaces, rules: config.rules)
@@ -176,6 +183,13 @@ final class AppController: NSObject {
       self?.saveState()
     }
     engine.onHide = { [store] in store.saveHides($0) }
+    engine.onReleaseFailed = { [store] record in
+      // Saved at once, so the window shows under "Hidden by Gridlock" and startup recovery retries it.
+      if let start = processStartTime(pid: record.pid) {
+        store.leftovers.append(StoredHide(record: record, processStart: start))
+      }
+    }
+    engine.setLicensedDisplays(licensedDisplays(displays)) {}
     engine.restoreHint = { [store] in store.takeHint(for: $0, order: $1) }
     self.engine = engine
     self.tracker = tracker
@@ -261,13 +275,24 @@ final class AppController: NSObject {
       gridlockLog("config: reload rejected: \(message)")
       return
     }
-    guard isChanged, let engine, engine.isManaging else {
+    guard isChanged else {
       return
     }
-    let config = loader.config
+    applyConfig(loader.config)
+  }
+
+  /// Plans the workspaces of `config` for the edition and the connected displays, and applies them.
+  private func applyConfig(_ config: Config) {
+    guard let engine, engine.isManaging else {
+      return
+    }
+    guard !isTransitioning else {
+      needsReconcile = true
+      return
+    }
     let overrides = rebasedOverrides(
       layoutOverrides(of: engine.state, config: applied), from: applied.layout, to: config.layout)
-    let plan = planWorkspaces(config, displays: currentDisplays(), overrides: overrides)
+    let plan = plan(config, displays: currentDisplays(), overrides: overrides)
     logDropped(plan)
     let wasManaged = runningApps().filter { isManaged($0.bundleIdentifier ?? "") }
     applied = config
@@ -303,6 +328,102 @@ final class AppController: NSObject {
     }
     status = managedStatus()
   }
+
+  /// Plans the workspaces for the edition. Free archives the edits of the workspaces it does not
+  /// plan. Pro takes archived edits back, and the archive drops each one the plan used or rejected.
+  private func plan(_ config: Config, displays: [Display], overrides: [String: StoredLayout]) -> WorkspacePlan
+  {
+    guard edition == .pro else {
+      let (live, archived) = partitionOverrides(overrides, keeping: freeNames(config, displays: displays))
+      store.archive(archived)
+      return planWorkspaces(config, displays: displays, overrides: live, edition: .free)
+    }
+    let merged = store.gatedOverrides.merging(overrides) { _, live in live }
+    let plan = planWorkspaces(config, displays: displays, overrides: merged, edition: .pro)
+    store.consumeArchived(plan.consumedOverrides)
+    return plan
+  }
+
+  /// The names of the workspaces the Free edition plans.
+  private func freeNames(_ config: Config, displays: [Display]) -> Set<String> {
+    Set(planWorkspaces(config, displays: displays, overrides: [:], edition: .free).workspaces.map(\.name))
+  }
+
+  /// The displays the edition covers: the main display in Free, `nil` (every display) in Pro.
+  private func licensedDisplays(_ displays: [Display]) -> Set<DisplayID>? {
+    edition == .pro ? nil : Set(displays.prefix(1).map(\.id))
+  }
+
+  /// Brings the engine to the current edition, config, and displays.
+  ///
+  /// Free first archives the edits of the workspaces it drops, then releases the windows of the other
+  /// displays, and plans one workspace only after every restore has answered. Pro licenses every
+  /// display, plans every workspace, and adopts the windows Gridlock left alone.
+  private func reconcile() {
+    guard let engine, engine.isManaging else {
+      return
+    }
+    guard !isTransitioning else {
+      needsReconcile = true
+      return
+    }
+    let displays = currentDisplays()
+    engine.send(.displaysChanged(displays, added: []))
+    guard edition == .pro else {
+      if engine.licensedDisplays != nil {
+        // Already Free: workspace 1 moves to the current main display first, so a new main display
+        // does not release its windows. A downgrade releases first, so nothing merges into it.
+        applyConfig(loader.config)
+      }
+      let live = layoutOverrides(of: engine.state, config: applied)
+      store.archive(partitionOverrides(live, keeping: freeNames(applied, displays: displays)).archived)
+      isTransitioning = true
+      engine.setLicensedDisplays(licensedDisplays(displays)) { [weak self] in
+        guard let self else {
+          return
+        }
+        isTransitioning = false
+        applyConfig(loader.config)
+        if needsReconcile {
+          needsReconcile = false
+          reconcile()
+        }
+      }
+      return
+    }
+    let wasLimited = engine.licensedDisplays != nil
+    engine.setLicensedDisplays(nil) {}
+    applyConfig(loader.config)
+    if wasLimited {
+      for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
+        tracker?.rescan(app)
+      }
+    }
+  }
+
+  /// The user defaults key of the Debug edition toggle.
+  private static let editionKey = "debugEdition"
+
+  private static func launchEdition() -> Edition {
+    #if DEBUG
+      let environment = ProcessInfo.processInfo.environment["GRIDLOCK_EDITION"]
+      let stored = UserDefaults.standard.string(forKey: editionKey)
+      return environment.flatMap(Edition.init(rawValue:)) ?? stored.flatMap(Edition.init(rawValue:)) ?? .pro
+    #else
+      return .pro
+    #endif
+  }
+
+  #if DEBUG
+    /// Debug builds only: flips between Free and Pro, and keeps the choice for the next launch.
+    @objc private func toggleEdition() {
+      let next: Edition = edition == .pro ? .free : .pro
+      UserDefaults.standard.set(next.rawValue, forKey: Self.editionKey)
+      edition = next
+      gridlockLog("gridlock: edition \(next.rawValue) (debug toggle)")
+      reconcile()
+    }
+  #endif
 
   private func reloadConfig() {
     gridlockLog("config: reload requested")
@@ -378,15 +499,29 @@ final class AppController: NSObject {
     guard let engine, engine.isManaging else {
       return
     }
+    defer {
+      sentinels.install()
+      spaceChanged()
+    }
+    guard !isTransitioning else {
+      needsReconcile = true
+      return
+    }
     let displays = currentDisplays()
+    guard edition == .pro else {
+      // Workspace 1 follows the main display, and the other displays stay unmanaged.
+      gridlockLog("gridlock: \(displays.count) display(s), free edition")
+      reconcile()
+      return
+    }
     let homes = Set(engine.state.workspaces.map(\.home))
     let next = (engine.state.workspaces.compactMap { Int($0.name) }.max() ?? 0) + 1
     let added = addedWorkspaces(
-      applied, displays: displays.filter { !homes.contains($0.id) }, startingAt: next)
-    gridlockLog("gridlock: \(displays.count) display(s), \(added.count) new workspace(s)")
-    engine.send(.displaysChanged(displays, added: added))
-    sentinels.install()
-    spaceChanged()
+      applied, displays: displays.filter { !homes.contains($0.id) }, startingAt: next,
+      overrides: store.gatedOverrides, edition: .pro)
+    store.consumeArchived(added.consumedOverrides)
+    gridlockLog("gridlock: \(displays.count) display(s), \(added.workspaces.count) new workspace(s)")
+    engine.send(.displaysChanged(displays, added: added.workspaces))
   }
 
   @objc private func commandReceived(_ note: Notification) {
@@ -463,6 +598,9 @@ final class AppController: NSObject {
     return displays.enumerated().flatMap { position, display -> [NSMenuItem] in
       let place = displays.count == 2 ? (position == 0 ? "Left" : "Right") : "Display \(position + 1)"
       var items: [NSMenuItem] = [.separator(), label("\(place): \(screens[display.id] ?? "display")")]
+      if let licensed = engine.licensedDisplays, !licensed.contains(display.id) {
+        return items + [label("  Pro: Gridlock Free manages the main display only")]
+      }
       let isPaused = engine.suspendedDisplays.contains(display.id)
       if isPaused {
         items.append(label("  Paused: another macOS Space is showing here"))
@@ -792,6 +930,11 @@ extension AppController: NSMenuDelegate {
       menu.addItem(hidden)
     }
     menu.addItem(.separator())
+    #if DEBUG
+      let editionItem = item("Debug: Pro edition", #selector(toggleEdition))
+      editionItem.state = edition == .pro ? .on : .off
+      menu.addItem(editionItem)
+    #endif
     menu.addItem(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)))
     menu.addItem(item("About Gridlock", #selector(showAbout)))
     menu.addItem(item("Quit Gridlock", #selector(quit)))

@@ -23,6 +23,14 @@ public struct WorkspacePlan: Sendable, Equatable {
   public let workspaces: [Workspace]
   /// Workspaces whose saved edit was dropped, because their base layout changed in the TOML.
   public let droppedOverrides: [String]
+  /// Workspaces whose saved edit was used or dropped. The archive of gated edits removes these names.
+  public let consumedOverrides: Set<String>
+
+  public init(workspaces: [Workspace], droppedOverrides: [String], consumedOverrides: Set<String> = []) {
+    self.workspaces = workspaces
+    self.droppedOverrides = droppedOverrides
+    self.consumedOverrides = consumedOverrides
+  }
 }
 
 /// Builds the workspaces of `config` for the connected `displays`.
@@ -32,19 +40,26 @@ public struct WorkspacePlan: Sendable, Equatable {
 /// from 1 across the displays in the given order. A saved edit replaces the base layout only when
 /// its `base` still matches (PLAN.md "State ownership", precedence 2).
 ///
+/// The Free edition plans one workspace on the main display: the first `[[workspace]]` table, or
+/// workspace 1.
+///
 /// - Parameters:
 ///   - config: A valid config.
 ///   - displays: The connected displays, main display first.
 ///   - overrides: Saved layout edits by workspace name.
-/// - Returns: The workspaces, and the names of workspaces whose edit was dropped.
-public func planWorkspaces(_ config: Config, displays: [Display], overrides: [String: StoredLayout])
-  -> WorkspacePlan
-{
+///   - edition: The product edition.
+/// - Returns: The workspaces, and the names of workspaces whose edit was dropped or used.
+public func planWorkspaces(
+  _ config: Config, displays: [Display], overrides: [String: StoredLayout], edition: Edition
+) -> WorkspacePlan {
   guard let main = displays.first else {
     return WorkspacePlan(workspaces: [], droppedOverrides: [])
   }
   let bases: [(name: String, display: DisplayID, layout: Layout)]
-  if config.workspaces.isEmpty {
+  if edition == .free {
+    let first = config.workspaces.first
+    bases = [(first?.name ?? "1", main.id, first?.layout ?? config.layout)]
+  } else if config.workspaces.isEmpty {
     bases = generatedNames(config, displays: displays, startingAt: 1).map {
       ($0.name, $0.display, config.layout)
     }
@@ -61,11 +76,42 @@ public func planWorkspaces(_ config: Config, displays: [Display], overrides: [St
       return (workspace.name, display.id, workspace.layout)
     }
   }
+  return applying(overrides, to: bases)
+}
+
+/// Generated workspaces for displays seen for the first time, numbered from `first`, with their
+/// saved edits. Returns none when the config has `[[workspace]]` tables, and none in the Free edition.
+public func addedWorkspaces(
+  _ config: Config, displays: [Display], startingAt first: Int, overrides: [String: StoredLayout] = [:],
+  edition: Edition
+) -> WorkspacePlan {
+  guard config.workspaces.isEmpty, edition == .pro else {
+    return WorkspacePlan(workspaces: [], droppedOverrides: [])
+  }
+  let bases = generatedNames(config, displays: displays, startingAt: first).map {
+    ($0.name, $0.display, config.layout)
+  }
+  return applying(overrides, to: bases)
+}
+
+/// Splits saved edits into those of `names` (live) and the rest (archived).
+public func partitionOverrides(_ overrides: [String: StoredLayout], keeping names: Set<String>)
+  -> (live: [String: StoredLayout], archived: [String: StoredLayout])
+{
+  (overrides.filter { names.contains($0.key) }, overrides.filter { !names.contains($0.key) })
+}
+
+/// Builds the workspaces of `bases`. A saved edit replaces the base layout only when its `base` matches.
+private func applying(
+  _ overrides: [String: StoredLayout], to bases: [(name: String, display: DisplayID, layout: Layout)]
+) -> WorkspacePlan {
   var dropped: [String] = []
+  var consumed: Set<String> = []
   let workspaces = bases.map { base in
     var layout = base.layout
     var tabs: Set<CellID> = []
     if let override = overrides[base.name] {
+      consumed.insert(base.name)
       if override.base == base.layout.dsl, let edited = try? parseLayout(override.layout) {
         layout = edited
         tabs = Set(override.tabs ?? [])
@@ -75,18 +121,7 @@ public func planWorkspaces(_ config: Config, displays: [Display], overrides: [St
     }
     return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs)
   }
-  return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped)
-}
-
-/// Generated workspaces for displays seen for the first time, numbered from `first`. Returns none
-/// when the config has `[[workspace]]` tables.
-public func addedWorkspaces(_ config: Config, displays: [Display], startingAt first: Int) -> [Workspace] {
-  guard config.workspaces.isEmpty else {
-    return []
-  }
-  return generatedNames(config, displays: displays, startingAt: first).map {
-    Workspace(name: $0.name, display: $0.display, layout: config.layout)
-  }
+  return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped, consumedOverrides: consumed)
 }
 
 private func generatedNames(_ config: Config, displays: [Display], startingAt first: Int)
