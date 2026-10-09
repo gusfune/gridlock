@@ -90,6 +90,10 @@ To change a shortcut, open Settings > Hotkeys, click the shortcut, and press the
 | Ctrl-Opt-Space | Float the window, or tile it again |
 | Ctrl-Opt-Shift-R | Reload the config |
 
+### Raycast
+
+The `raycast/` folder holds a Raycast extension. Each command in the table above is a Raycast command whose title starts with "Grid:", for example "Grid: Move Window Left". Type "grid" in Raycast to list them. You can give each one a Raycast hotkey or alias. "Grid: Show Tab", "Grid: Show Workspace", and "Grid: Send Window to Workspace" take a number or workspace name as an argument. Raycast closes, and Gridlock runs the command on the window that had focus. To load the extension, run `npm install` and `npm run dev` in `raycast/`. The extension posts the `dev.gridlock.command` notification through `osascript`, so it needs no permission.
+
 ## Config
 
 The config is `~/.config/gridlock/gridlock.toml`. "Open config" in Settings > Advanced makes a commented template when the file does not exist. Gridlock reloads the file when you save it. An invalid file keeps the last valid config, and the menu shows the error with its line.
@@ -161,6 +165,7 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 | `make test` | Unit tests of `Packages/GridlockKit` |
 | `make integration` | End-to-end checks with TextEdit and Finder. Do not touch the mouse while they run. |
 | `make format` | swift-format |
+| `npm test` in `raycast/` | Tests of the Raycast extension |
 | `make release VERSION=x.y.z` | Signed and notarized zip, and the cask, in `.build/release`. A pre-release such as `1.0.0-beta.1` shows as "1.0.0 Beta 1" in About. |
 
 `make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile).
