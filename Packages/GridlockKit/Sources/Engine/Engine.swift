@@ -78,6 +78,15 @@ public final class Engine {
   private var suspended: Set<DisplayID> = []
   /// Displays that show another macOS Space. Gridlock pauses them.
   public var suspendedDisplays: Set<DisplayID> { suspended }
+  /// The displays the edition covers. `nil` means every display. A display outside the set acts as
+  /// suspended: its windows are not adopted, and a drop there snaps back.
+  private var licensed: Set<DisplayID>?
+  public var licensedDisplays: Set<DisplayID>? { licensed }
+  /// Windows of a release in progress. `apply` skips every effect for them, so none is parked again.
+  private var releasing: Set<WindowID> = []
+  /// Gets each hide record whose restore failed during a release, before the engine forgets it. The
+  /// receiver must save the record before it returns.
+  public var onReleaseFailed: ((HideRecord) -> Void)?
   /// Apps hidden with Cmd-H. Their windows keep their tabs, but no hidden tab shows as active.
   private var hiddenApps: Set<Int32> = []
   /// The browser tab split in progress, if any. Only one runs at a time.
@@ -133,7 +142,7 @@ public final class Engine {
     return headerFrames.keys.sorted().compactMap { ref in
       guard let frame = headerFrames[ref], let contents = state.contents(of: ref),
         let workspace = state.workspaces.first(where: { $0.name == ref.workspace }),
-        !suspended.contains(workspace.display)
+        !isPaused(workspace.display)
       else {
         return nil
       }
@@ -669,7 +678,7 @@ public final class Engine {
   // MARK: Effects
 
   private func apply(_ effects: [Effect]) {
-    for effect in effects {
+    for effect in effects where !isReleasing(effect) {
       switch effect {
       case .setFrame(let id, let frame):
         placements[id] = Placement(requested: frame)
@@ -762,19 +771,83 @@ public final class Engine {
     dropItem = nil
     dropTarget = nil
     onChange?()
-    var pending = hideRecords.count
+    if !hideRecords.isEmpty {
+      log("engine: restoring \(hideRecords.count) hidden window(s)")
+    }
+    restore(hideRecords.values.sorted { $0.window < $1.window }, onFailure: { _ in }, completion: completion)
+  }
+
+  /// Sets the displays the edition covers, then calls `completion`.
+  ///
+  /// When the set gets smaller, the windows whose workspace is on a display that left the set are
+  /// released in one batch: the reducer drops them, hidden ones go back to their saved frame, and the
+  /// engine forgets them after every restore has answered. A failed restore goes to `onReleaseFailed`.
+  ///
+  /// - Parameters:
+  ///   - ids: The licensed displays, or `nil` for every display.
+  ///   - completion: Runs once, after the release.
+  public func setLicensedDisplays(_ ids: Set<DisplayID>?, completion: @escaping @MainActor () -> Void) {
+    licensed = ids
+    onChange?()
+    guard let ids else {
+      completion()
+      return
+    }
+    // The workspace display decides, not the frame, so a window still moving to its cell stays.
+    let targets = owners.keys.filter { id in display(of: id).map { !ids.contains($0) } ?? false }.sorted()
+    guard !targets.isEmpty else {
+      completion()
+      return
+    }
+    log("engine: releasing \(targets.count) window(s) on unlicensed displays")
+    releasing.formUnion(targets)
+    for id in targets {
+      placements[id] = nil
+      overflows[id] = nil
+      dragged[id] = nil
+    }
+    for id in targets {
+      dispatch(.windowGone(id))
+    }
+    let records = targets.compactMap { hideRecords[$0] }
+    restore(
+      records,
+      onFailure: { [weak self] record in
+        self?.log("engine: window \(record.window) did not come back; kept for a later restore")
+        self?.onReleaseFailed?(record)
+        self?.hideRecords[record.window] = nil
+      },
+      completion: { [weak self] in
+        guard let self else {
+          return
+        }
+        for id in targets where releasing.contains(id) {
+          forget(id)
+        }
+        releasing.subtract(targets)
+        saveHideRecords()
+        onChange?()
+        completion()
+      })
+  }
+
+  /// Restores `records` through the backend. A record goes away when its window came back; a failed
+  /// one goes to `onFailure`. Calls `completion` once, after every restore has answered.
+  private func restore(
+    _ records: [HideRecord], onFailure: @escaping @MainActor (HideRecord) -> Void,
+    completion: @escaping @MainActor () -> Void
+  ) {
+    var pending = records.count
     guard pending > 0 else {
       completion()
       return
     }
-    log("engine: restoring \(pending) hidden window(s)")
-    for record in hideRecords.values.sorted(by: { $0.window < $1.window }) {
-      if record.method == .minimized {
-        backend.setMinimized(false, of: record.window)
-      }
-      backend.setFrame(record.restore, of: record.window) { [weak self] actual in
-        if actual != nil {
+    for record in records {
+      backend.restore(record) { [weak self] isRestored in
+        if isRestored {
           self?.hideRecords[record.window] = nil
+        } else {
+          onFailure(record)
         }
         pending -= 1
         if pending == 0 {
@@ -852,19 +925,32 @@ public final class Engine {
     state.cell(of: window).flatMap { ref in state.workspaces.first { $0.name == ref.workspace }?.display }
   }
 
+  /// `true` when `display` shows another Space or is outside the licensed displays.
+  private func isPaused(_ display: DisplayID) -> Bool {
+    suspended.contains(display) || !(licensed?.contains(display) ?? true)
+  }
+
+  private func isReleasing(_ effect: Effect) -> Bool {
+    switch effect {
+    case .setFrame(let id, _), .park(let id, _, _), .minimize(let id, _), .unminimize(let id), .raise(let id):
+      releasing.contains(id)
+    case .showHeader, .hideHeader:
+      false
+    }
+  }
+
   private func isSuspended(window: WindowID) -> Bool {
-    display(of: window).map(suspended.contains) ?? false
+    display(of: window).map(isPaused) ?? false
   }
 
   private func isSuspended(workspace: String) -> Bool {
-    state.workspaces.first { $0.name == workspace }.map { suspended.contains($0.display) } ?? false
+    state.workspaces.first { $0.name == workspace }.map { isPaused($0.display) } ?? false
   }
 
   /// `true` when the display under the center of `frame` is suspended.
   private func isSuspended(at frame: CGRect) -> Bool {
     let center = CGPoint(x: frame.midX, y: frame.midY)
-    return state.displays.values.first { $0.frame.contains(center) }.map { suspended.contains($0.id) }
-      ?? false
+    return state.displays.values.first { $0.frame.contains(center) }.map { isPaused($0.id) } ?? false
   }
 }
 

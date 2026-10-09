@@ -41,6 +41,22 @@ private final class FakeBackend: WindowBackend {
     }
   }
 
+  /// Windows whose restore fails: the write leaves them where they are.
+  var failsRestore: Set<WindowID> = []
+
+  func restore(_ record: HideRecord, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+    writes.append(WindowWrite(id: record.window, frame: record.restore))
+    pending.append { [self] in
+      guard !gone.contains(record.window), !failsRestore.contains(record.window) else {
+        completion(false)
+        return
+      }
+      minimized.remove(record.window)
+      frames[record.window] = record.restore
+      completion(true)
+    }
+  }
+
   func readFrame(of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void) {
     pending.append { [self] in
       completion(frames[window].map { FrameReport(frame: $0, isFullScreen: false) })
@@ -681,6 +697,98 @@ struct EngineTests {
     engine.windowAppeared(snapshot(7, pid: 200, app: chrome))
     #expect(engine.state.cell(of: 7) != nil)
     #expect(engine.state.cell(of: 1) == code)
+  }
+}
+
+/// Two displays side by side: `dev` and `mail` on main, `side` and `side2` on the right display.
+@MainActor
+private func makeTwoDisplayEngine() throws -> (Engine, FakeBackend) {
+  let state = State(
+    settings: FrameSettings(gap: 8, headerHeight: 24),
+    displays: [
+      Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600)),
+      Display(id: "right", frame: CGRect(x: 1000, y: 0, width: 1000, height: 600)),
+    ],
+    workspaces: [
+      Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)")),
+      Workspace(name: "side", display: "right", layout: try parseLayout("cell:a")),
+      Workspace(name: "side2", display: "right", layout: try parseLayout("cell:b")),
+    ],
+    rules: [
+      try Rule(app: "com.side", target: .cell(workspace: "side", cell: "a")),
+      try Rule(app: "com.side2", target: .cell(workspace: "side2", cell: "b")),
+    ])
+  let backend = FakeBackend()
+  return (Engine(state: state, backend: backend), backend)
+}
+
+private let onRight = CGRect(x: 1100, y: 100, width: 400, height: 300)
+
+@MainActor
+@Suite("Licensed displays")
+struct LicensedDisplayTests {
+  @Test("a release frees the windows of unlicensed displays and restores hidden ones")
+  func release() throws {
+    let (engine, backend) = try makeTwoDisplayEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, pid: 200, app: "com.side", frame: onRight))
+    engine.windowAppeared(snapshot(3, pid: 300, app: "com.side2", frame: onRight))
+    backend.flush()
+    let hidden = try #require(engine.hideRecords[3])
+    var completions = 0
+    engine.setLicensedDisplays(["main"]) { completions += 1 }
+    #expect(completions == 0)
+    let writes = backend.writes.count
+    backend.flush()
+    #expect(completions == 1)
+    #expect(engine.state.cell(of: 1) != nil)
+    #expect(engine.state.cell(of: 2) == nil && engine.state.cell(of: 3) == nil)
+    #expect(engine.managedWindow(2) == nil && engine.managedWindow(3) == nil)
+    #expect(engine.hideRecords.isEmpty)
+    #expect(backend.frames[3] == hidden.restore)
+    #expect(backend.writes.count == writes, "no write for a released window after the restore")
+  }
+
+  @Test("an unlicensed display adopts nothing")
+  func noAdoption() throws {
+    let (engine, backend) = try makeTwoDisplayEngine()
+    engine.setLicensedDisplays(["main"]) {}
+    engine.windowAppeared(snapshot(2, pid: 200, app: "com.side", frame: onRight))
+    backend.flush()
+    #expect(engine.managedWindow(2) == nil)
+    engine.setLicensedDisplays(nil) {}
+    engine.windowAppeared(snapshot(2, pid: 200, app: "com.side", frame: onRight))
+    #expect(engine.state.cell(of: 2) == CellRef(workspace: "side", cell: "a"))
+  }
+
+  @Test("a failed restore goes to onReleaseFailed before the engine forgets the window")
+  func failedRestore() throws {
+    let (engine, backend) = try makeTwoDisplayEngine()
+    engine.windowAppeared(snapshot(3, pid: 300, app: "com.side2", frame: onRight))
+    backend.flush()
+    backend.failsRestore.insert(3)
+    var failed: [HideRecord] = []
+    var isDone = false
+    engine.onReleaseFailed = { record in
+      #expect(!isDone)
+      failed.append(record)
+    }
+    engine.setLicensedDisplays(["main"]) { isDone = true }
+    backend.flush()
+    #expect(isDone && failed.map(\.window) == [3])
+    #expect(engine.hideRecords.isEmpty && engine.managedWindow(3) == nil)
+  }
+
+  @Test("restore all keeps the record of a window that did not come back")
+  func restoreAllFailure() throws {
+    let (engine, backend) = try makeTwoDisplayEngine()
+    engine.windowAppeared(snapshot(3, pid: 300, app: "com.side2", frame: onRight))
+    backend.flush()
+    backend.failsRestore.insert(3)
+    var isDone = false
+    engine.restoreAll { isDone = true }
+    backend.flush()
+    #expect(isDone && engine.hideRecords[3] != nil)
   }
 }
 

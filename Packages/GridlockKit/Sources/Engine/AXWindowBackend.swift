@@ -59,6 +59,30 @@ public final class AXWindowBackend: WindowBackend {
       }, then: completion)
   }
 
+  public func restore(_ record: HideRecord, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+    guard let (pid, element) = windows[record.window] else {
+      DispatchQueue.main.async { completion(false) }
+      return
+    }
+    executor(for: pid).run(
+      {
+        // `setFrame` alone reports the frame read back even when the write fails, so each error counts.
+        let unminimized = record.method == .minimized ? element.setMinimized(false) : .success
+        let moved = element.setFrame(record.restore)
+        guard unminimized == .success, moved == .success, element.isMinimized != true,
+          let frame = element.frame
+        else {
+          return false
+        }
+        let isAtRestore =
+          abs(frame.minX - record.restore.minX) <= 1 && abs(frame.minY - record.restore.minY) <= 1
+        let isParked = record.parkedFrame.map {
+          abs(frame.minX - $0.minX) <= 1 && abs(frame.minY - $0.minY) <= 1
+        }
+        return isAtRestore && isParked != true
+      }, then: completion)
+  }
+
   public func readFrame(
     of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void
   ) {
