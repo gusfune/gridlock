@@ -137,14 +137,22 @@ public struct Workspace: Sendable, Hashable {
   public internal(set) var lastFocus: CellID?
   /// Cells that take a new window as a tab. Any other occupied cell splits for a new window.
   public internal(set) var tabbedCells: Set<CellID>
+  /// Blueprint app slots: the bundle IDs whose new windows go to each cell. They rank below
+  /// `[[rule]]` and above the focused-cell default. A slot goes away with its cell.
+  public internal(set) var slots: [CellID: [String]]
 
-  public init(name: String, display: DisplayID, layout: Layout, tabbedCells: Set<CellID> = []) {
+  public init(
+    name: String, display: DisplayID, layout: Layout, tabbedCells: Set<CellID> = [],
+    slots: [CellID: [String]] = [:]
+  ) {
     self.name = name
     self.display = display
     home = display
     self.layout = layout
     cells = Dictionary(uniqueKeysWithValues: layout.cellIDs.map { ($0, CellContents()) })
     self.tabbedCells = tabbedCells.intersection(layout.cellIDs)
+    let ids = Set(layout.cellIDs)
+    self.slots = slots.filter { ids.contains($0.key) && !$0.value.isEmpty }
   }
 }
 

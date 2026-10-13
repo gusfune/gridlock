@@ -391,6 +391,50 @@ struct EngineTests {
     #expect(engine.headers.isEmpty)
   }
 
+  @Test("an empty cell reports its body frame and slot apps; a cell with tabs has no body frame")
+  func emptyCellBody() throws {
+    let (engine, backend) = try makeEngine()
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    #expect(engine.headers.first { $0.cell == code }?.bodyFrame == nil)
+    #expect(engine.headers.first { $0.cell == chat }?.bodyFrame == chatWindow)
+    #expect(engine.headers.first { $0.cell == chat }?.slotApps == [])
+  }
+
+  @Test("applyBlueprint moves windows into the cells of their apps")
+  func applyBlueprint() throws {
+    let (engine, backend) = try makeEngine()
+    engine.start()
+    engine.windowAppeared(snapshot(1, app: "com.apple.Safari"))
+    engine.windowAppeared(snapshot(2, pid: 200, app: "dev.zed.Zed"))
+    backend.flush()
+    let blueprint = try #require(builtInBlueprints.first { $0.name == "Code" })
+    engine.applyBlueprint(blueprint, to: "dev")
+    backend.flush()
+    let editor = CellRef(workspace: "dev", cell: "editor")
+    let terminal = CellRef(workspace: "dev", cell: "terminal")
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "dev", cell: "browser"))
+    #expect(engine.state.cell(of: 2) == editor)
+    let empty = try #require(engine.headers.first { $0.cell == terminal })
+    #expect(empty.bodyFrame != nil)
+    #expect(empty.slotApps == appGroups["terminal"])
+  }
+
+  @Test("replaceAll writes every placed window to its cell again")
+  func replaceAll() throws {
+    let (engine, backend) = try makeEngine()
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    backend.frames[1] = elsewhere
+    let before = backend.writes.count
+    engine.replaceAll()
+    backend.flush()
+    #expect(backend.writes.count == before + 1)
+    #expect(backend.frames[1] == codeWindow)
+  }
+
   @Test("a command gives keyboard focus to the active window of the focused cell; OS events do not")
   func commandFocus() throws {
     let (engine, backend) = try makeEngine()

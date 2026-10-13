@@ -427,3 +427,113 @@ M8 result (Gridlock window buttons, M8 done):
 - Each header starts with close, minimize, and zoom, in the macOS colours, with the symbol on hover. Close calls `Engine.close`, which presses the AX close button through the backend, so the app can still ask to save. Minimize shows the next tab, so the window stays in the cell as a background tab; it is off in a cell with one tab. Zoom sends `expand(.zoom)`, and a second click returns. The zoom control on the right of the header moved into this group.
 - End-to-end: new check "header minimize and zoom buttons". The window-close check now closes the window with the header close button. The fixture tab coordinates moved right by the 68-pt control group.
 
+Settings hotkeys result (branch `feat/settings-hotkeys`):
+
+- Settings has a Hotkeys tab for next and previous tab, move tab left, right, up, and down, and split h and v. Each row has a recorder and a remove button. "Reset to defaults" removes `[keys]`.
+- `chordText` writes a key press as canonical chord text. `rebinding` returns the new `[keys]` table: it unbinds the old chords of the command, drops overrides equal to the default, and throws `chordInUse` unless the caller names the owner to replace. `replacingTable` rewrites one TOML table. `editingKeys` validates the file before and after the edit.
+- The app reads `gridlock.toml` from disk for each edit and writes nothing when the file is invalid or changed meanwhile. Hotkeys are off while a recorder listens, because Carbon takes a registered chord first. A reload during recording does not register them. The recorder stops on capture, Escape, a tab change, window close, and loss of focus.
+- Unit tests: 9 new (144 total).
+
+## M9 plan: blueprints and the empty-cell state (branch `feat/blueprints-empty-box`)
+
+Status: planned, not started. Decisions from the user (2026-10-08): blueprint cells follow the existing empty-cell rules (no pinning); blueprints come built-in and from `gridlock.toml`; the entry points are the menu and onboarding.
+
+### Feature 1: blueprints
+
+A blueprint is a starting layout with app slots. The user applies it to the active workspace of one display. Gridlock replaces the layout and moves the open windows into the cells that match their apps. New users get a working grid without writing DSL.
+
+Model (`Sources/Core/Blueprint.swift`, pure, no AppKit):
+
+- `Blueprint` has `name`, `summary`, `layout: Layout`, and `slots: [CellID: [String]]`. A slot is an ordered list of bundle IDs.
+- `AppGroup` holds named bundle ID lists, so blueprints share them: `browser` (Safari, Arc, Chrome, Firefox, Zen), `editor` (Zed, VS Code, Cursor, Xcode), `terminal` (Ghostty, iTerm2, Terminal, WezTerm), `chat` (Slack, Discord, Messages), `mail` (Mail), `calendar` (Calendar, Fantastical), `notes` (Notes, Obsidian). Each bundle ID is unverified until checked on a real install.
+- Built-in set (first draft):
+  - "Focus": `h(0.65, cell:editor, cell:browser)`.
+  - "Code": `h(0.55, cell:editor, v(0.5, cell:browser, cell:terminal))`.
+  - "Comms": `h(0.5, cell:chat, v(0.5, cell:mail, cell:calendar))`.
+  - "Columns": three equal columns, no slots.
+  - "Quarters": a 2×2 grid, no slots.
+  - "Wide": `h(0.25, 0.5, cell:left, cell:center, cell:right)` for ultrawide displays.
+
+Custom blueprints (`gridlock.toml`):
+
+```toml
+[[blueprint]]
+name = "dev"
+summary = "Editor, browser, and a terminal"   # optional
+layout = "h(0.6, cell:code, v(0.5, cell:web, cell:term))"
+slots = [
+  "code = @editor",
+  "web = company.thebrowser.Browser, @browser",
+  "term = com.mitchellh.ghostty",
+]
+```
+
+- The TOML subset has no inline tables, so a slot is one string: `<cell> = <app>, <app>, ...`. `@name` expands to an `AppGroup` list in place. Duplicates after expansion are dropped; the first position wins.
+- Validation in `parseConfig` (the message names the table and key): `name` and `layout` are required, names are unique, each slot cell exists in the layout, a cell has at most one slot, `@name` is a known group, and unknown keys are errors.
+- A custom blueprint with the name of a built-in replaces it. Custom blueprints come first in every list, in file order.
+- `Config.blueprints` holds the merged list. A hot reload updates the menu on the next open.
+- The config template (`createTemplateIfMissing`) gets one commented `[[blueprint]]` example. The README config section documents the table.
+
+Apply flow:
+
+1. The user picks a blueprint for a display (menu or onboarding).
+2. The app resolves the target workspace: the active workspace of that display.
+3. The engine builds the placement. It owns `infos`, so it knows the bundle ID of each window. For each window of the workspace, the first slot whose list holds its bundle ID takes it. Remaining windows fill empty cells in depth-first order. Windows left after that join the cell closest to their old centre as tabs (the same rule as `reconfigure`).
+4. The engine sends a new event `applyLayout(workspace:, layout:, placements: [WindowID: CellID], slots:)`. The reducer stays pure: it replaces the layout, clears the expansion, moves each window, and focuses the first cell. A window with no placement goes to the first cell, so no window is dropped.
+5. `saveState` stores the layout as a normal layout override. A later TOML layout edit drops it, by the existing precedence rule.
+
+Slots after apply:
+
+- `Workspace` gets `slots: [CellID: [String]]`. They act as session rules for new windows, below `[[rule]]` and above the focused-cell default. An app that launches later lands in its blueprint cell while that cell exists.
+- `StoredLayout` gets an optional `slots`, next to `tabs`. Old `state.json` files decode with it empty.
+- Cells keep the existing empty-cell rules. A blueprint cell that loses its last window goes away, and its slot goes with it. A blueprint cell that is still empty at the next start goes away with the startup `removeEmptyCells` pass, about 8 s after launch. The user re-applies the blueprint to get the full grid back. This is the accepted cost of no pinning.
+- A split cell keeps its slot. A new half has no slot.
+
+Entry points:
+
+- Menu: each display section gets "Apply blueprint…", which opens a window centred on that display. The window shows a card per blueprint (custom first) with a preview, Apply, and "Reset to config layout". The choice applies to the workspace visible on that display. Reset is the undo.
+- Onboarding: a fourth page after permissions, "Pick a starting layout", with a preview per blueprint and a "Skip" button. The choice applies to the main display after the engine starts and the first window scan is done.
+- `BlueprintPreview` (SwiftUI) draws a `Layout` as rounded rectangles from `FrameMath`, with the icon of the first installed slot app in each cell. The onboarding page uses it. A settings pane can reuse it later.
+
+Files: new `Core/Blueprint.swift` and `App/BlueprintPreview.swift`; edits in `Core/State.swift`, `Core/Reducer.swift` (event, slot step in `place`), `Config/Config.swift` (`[[blueprint]]`), `Config/StateFile.swift`, `Config/Workspaces.swift`, `Engine/Engine.swift` (`applyBlueprint`), `App/AppController.swift` (menu), `App/ConfigLoader.swift` (template), `App/WelcomeWindow.swift`, and `README.md`.
+
+### Feature 2: the empty-cell state
+
+Today an empty cell shows only its header with the cell name. The cell body shows whatever is behind it, so the user cannot see the cell. An empty cell stays on screen in these cases: the last cell of a workspace, the new half of a split, a split that left the source cell empty, and a blueprint cell that no window filled yet. A cell whose last window closed is removed and gets no empty state.
+
+Engine:
+
+- `Header` gets `bodyFrame: CGRect?`: the cell frame minus the header, in AX coordinates, only when the cell is empty. It is `nil` for a cell with tabs.
+- `Header` gets `slotApps: [String]`: the installed apps of the cell slot, in order.
+
+Overlay (`App/HeaderOverlay.swift`, plus a new `App/EmptyCellView.swift`):
+
+- Each header entry gets a fourth panel, `placeholder`. It shows only when `bodyFrame` is set and hides with its header (covered by an expansion, suspended display, hidden workspace).
+- The placeholder sits at the desktop-icon level plus one. It is above the desktop and below every app window, so it never covers an unmanaged or floating window. The header panels keep their current ordering.
+- Content: a dashed outline that follows `isRounded`, a `square.dashed` symbol, the title "Drop a window here", and the line "Drag a window or tab in, or click to send the next new window here."
+- A click focuses the cell (`.focus(ref)`). The reducer already places the next new window in a focused empty cell.
+- With slot apps, the view shows up to three app buttons ("Open Zed"). A button launches the app through `NSWorkspace`. The slot rule places its new window in this cell.
+- Small cells (under about 160 × 100 pt) show only the symbol. The text never overflows the cell.
+- WCAG: the panel has an accessibility label ("Empty cell editor. Drop a window here."), each app button has a label, the buttons are at least 44 × 44 pt, and focus-visible rings show. No animation, so `prefers-reduced-motion` needs no branch.
+- During a drag, the existing drop panel at floating level covers the placeholder. No change to drag handling.
+
+### Tests
+
+- Core: `applyLayout` moves windows to their placements, drops none, and clears the expansion. A new window of a slot app lands in its slot cell. A TOML rule beats a slot. A blueprint cell that loses its last window is removed with its slot.
+- Config: `[[blueprint]]` parses, `@group` expands, and each validation error has a test (missing name, duplicate name, unknown cell, two slots for one cell, unknown group, unknown key, bad slot string). A custom blueprint replaces a built-in of the same name. Every built-in blueprint is valid. `StoredLayout` round trip with `slots`, and an old `state.json` without it decodes.
+- Engine: `headers` reports `bodyFrame` for an empty cell and `nil` for a cell with tabs. `applyBlueprint` places windows by bundle ID, then fills empty cells, then tabs the rest.
+- End-to-end (`make integration`): apply "Code" with three fixture windows and check each frame. Split a cell and check that the placeholder panel is in the CG window list at the body frame, below the fixture window.
+- Run `make test`, `make build`, and `make integration`. Run `swift-format` on the changed files.
+
+### Order of work
+
+1. Empty-cell state (feature 2). It is small, it has no dependency, and feature 1 reuses it.
+2. Core: blueprint model, built-ins, `applyLayout`, slots, persistence.
+3. Config: `[[blueprint]]` parsing, validation, merge, template, README.
+4. Engine `applyBlueprint` and the menu entry.
+5. Preview view and the onboarding page.
+
+### Later
+
+- A Blueprints pane in Settings that reuses `BlueprintPreview`.
+- A `blueprint:<name>` hotkey command.

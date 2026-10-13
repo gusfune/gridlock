@@ -39,6 +39,13 @@ final class AppController: NSObject {
   private var hotkeys: HotkeyCenter?
   private var welcome: WelcomeWindowController?
   private var settings: SettingsWindowController?
+  private var blueprintWindow: BlueprintWindowController?
+  /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
+  private var isRecordingKeys = false
+  /// Chords that another app held at the last registration.
+  private var takenChords: Set<KeyChord> = []
+  /// The open alert of the Hotkeys tab. It lives here, so a settings refresh keeps it.
+  private var keysAlert: KeysAlert?
   /// `true` from the start of `waitForPermission` on, so a second finish of the welcome window does
   /// not start a second engine.
   private var isStarting = false
@@ -49,6 +56,10 @@ final class AppController: NSObject {
   private var isTransitioning = false
   /// A change arrived during a release. `reconcile` runs once when the release is done.
   private var needsReconcile = false
+  /// The onboarding blueprint, kept until the engine runs and the startup cleanup is done.
+  private var pendingBlueprint: Blueprint?
+  /// `true` from engine start until the startup cleanup of empty cells.
+  private var isAwaitingEmptyCells = false
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
@@ -100,17 +111,34 @@ final class AppController: NSObject {
   private func showWelcome(step: WelcomeStep) {
     if welcome == nil {
       status = "Setup: finish the Welcome window"
-      welcome = WelcomeWindowController(step: step) { [weak self] in
+      welcome = WelcomeWindowController(step: step, blueprints: loader.config.blueprints) { [weak self] in
         guard let self else {
           return
         }
         welcome = nil
+        if let blueprint = $0 {
+          applyOnboardingBlueprint(blueprint)
+        }
         if !isStarting {
           Task { await self.waitForPermission() }
         }
       }
     }
     welcome?.show()
+  }
+
+  /// Applies the onboarding choice to the visible workspace of the main display. Before the engine
+  /// runs, it waits until the startup cleanup of empty cells, so the cleanup keeps the new cells.
+  private func applyOnboardingBlueprint(_ blueprint: Blueprint) {
+    guard let engine, !isAwaitingEmptyCells else {
+      pendingBlueprint = blueprint
+      return
+    }
+    // `currentDisplays` lists the main display first.
+    guard let main = currentDisplays().first, let workspace = engine.state.activeWorkspaces[main.id] else {
+      return
+    }
+    engine.applyBlueprint(blueprint, to: workspace)
   }
 
   @objc private func showWelcomeFromMenu() {
@@ -207,9 +235,18 @@ final class AppController: NSObject {
     gridlockLog("gridlock: engine started on \(state.displays.count) display(s)")
     // The restore hints place the last session's windows within the first seconds. Cells that stay
     // empty after that (their windows closed while Gridlock was off) go away.
+    isAwaitingEmptyCells = true
     Task { @MainActor [weak self] in
       try? await Task.sleep(for: Self.emptyCellDelay)
-      self?.engine?.send(.removeEmptyCells)
+      guard let self else {
+        return
+      }
+      self.engine?.send(.removeEmptyCells)
+      self.isAwaitingEmptyCells = false
+      if let blueprint = self.pendingBlueprint {
+        self.pendingBlueprint = nil
+        self.applyOnboardingBlueprint(blueprint)
+      }
     }
   }
 
@@ -242,6 +279,10 @@ final class AppController: NSObject {
   /// Registers `keymap`, replacing any earlier registration.
   private func startHotkeys(_ keymap: [KeyChord: Command], engine: Engine) {
     hotkeys?.unregisterAll()
+    // A recorder needs the keys. `recordsKeys(false)` registers again.
+    guard !isRecordingKeys else {
+      return
+    }
     let center = HotkeyCenter { [weak self, weak engine] command in
       gridlockLog("hotkey: \(command)")
       switch command {
@@ -252,6 +293,7 @@ final class AppController: NSObject {
       }
     }
     let failed = center.register(keymap)
+    takenChords = Set(failed)
     if !failed.isEmpty {
       gridlockLog("hotkeys: taken by another app: \(failed.map(\.description).sorted())")
     }
@@ -270,6 +312,8 @@ final class AppController: NSObject {
   /// A layout edit stays while its workspace's TOML layout is unchanged; otherwise the TOML layout
   /// wins and the menu says so. Windows in removed cells move to a cell that remains.
   private func configChanged(_ isChanged: Bool) {
+    // The Hotkeys tab reads `loader.config`, so it follows the file also while nothing is managed.
+    refreshSettings()
     if case .invalid(let message) = loader.status {
       configNotice = nil
       gridlockLog("config: reload rejected: \(message)")
@@ -623,6 +667,13 @@ final class AppController: NSObject {
         ratio.indentationLevel = 1
         items.append(ratio)
       }
+      if visible != nil, !isPaused {
+        let blueprints = item("Apply blueprint…", #selector(showBlueprints(_:)))
+        blueprints.representedObject = BlueprintTarget(
+          display: display.id, name: "\(place): \(screens[display.id] ?? "display")")
+        blueprints.indentationLevel = 1
+        items.append(blueprints)
+      }
       return items
     }
   }
@@ -704,6 +755,33 @@ final class AppController: NSObject {
     engine?.send(.setRatios(workspace: choice.workspace, ratios: [choice.ratio, 1 - choice.ratio]))
   }
 
+  /// Opens the blueprint window on the display of the menu section. The choice applies to the
+  /// workspace that is visible on that display when the user clicks Apply.
+  @objc private func showBlueprints(_ sender: NSMenuItem) {
+    guard let target = sender.representedObject as? BlueprintTarget else {
+      return
+    }
+    let display = target.display
+    let visibleWorkspace = { [weak self] in self?.engine?.state.activeWorkspaces[display] }
+    blueprintWindow = BlueprintWindowController(
+      blueprints: applied.blueprints, displayName: target.name,
+      screen: NSScreen.screens.first { displayID(of: $0) == display },
+      onApply: { [weak self] blueprint in
+        if let workspace = visibleWorkspace() {
+          self?.engine?.applyBlueprint(blueprint, to: workspace)
+        }
+      },
+      onReset: { [weak self] in
+        guard let self, let workspace = visibleWorkspace() else {
+          return
+        }
+        engine?.send(
+          .applyLayout(
+            workspace: workspace, layout: applied.baseLayout(of: workspace), slots: [:], placements: [:]))
+      })
+    blueprintWindow?.show()
+  }
+
   /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
   private static let debugKey = "showsWindowIDs"
 
@@ -726,7 +804,8 @@ final class AppController: NSObject {
       fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
       splitsBrowserTabs: applied.splitBrowserTabs,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
-      managedApps: applied.managedApps, ignoredApps: applied.ignoredApps)
+      managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
+      keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
 
   private func refreshSettings() {
@@ -763,6 +842,20 @@ final class AppController: NSObject {
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
       gridlockLog("gridlock: debug window IDs \(isOn ? "on" : "off")")
+    case .bindKey(let command, let chord, let replacing):
+      editKeys(for: command) { try rebinding(command, to: chord, overrides: $0, replacing: replacing) }
+    case .resetKeys:
+      editKeys(for: nil) { _ in [:] }
+    case .recordsKeys(let isOn):
+      isRecordingKeys = isOn
+      if isOn {
+        hotkeys?.unregisterAll()
+      } else if let engine, engine.isManaging {
+        startHotkeys(applied.keymap, engine: engine)
+      }
+      gridlockLog("hotkeys: recorder \(isOn ? "listens, hotkeys off" : "done")")
+    case .dismissKeysAlert:
+      keysAlert = nil
     case .openConfig:
       loader.createTemplateIfMissing()
       NSWorkspace.shared.open(ConfigLoader.url)
@@ -774,6 +867,24 @@ final class AppController: NSObject {
       engine.map(dump)
     }
     refreshSettings()
+  }
+
+  /// Writes the `[keys]` table and reloads. A conflict or a failed write opens the tab's alert.
+  ///
+  /// - Parameters:
+  ///   - command: The command that the edit binds, for the conflict alert.
+  ///   - transform: Gets the `[keys]` table on disk and returns the new one.
+  private func editKeys(for command: String?, _ transform: ([String: String]) throws -> [String: String]) {
+    do {
+      try loader.editKeys(transform)
+      keysAlert = nil
+      reloadConfig()
+    } catch KeymapError.chordInUse(let chord, let owner) where command != nil {
+      keysAlert = .conflict(command: command ?? "", chord: chord, owner: owner)
+    } catch {
+      gridlockLog("config: hotkey not saved: \(error)")
+      keysAlert = .failed("\(error)")
+    }
   }
 
   private func setConfigKey(_ key: String, to value: String) {
@@ -821,6 +932,15 @@ final class AppController: NSObject {
     NSApp.terminate(nil)
   }
 
+  /// Finds managed windows that the engine lost, then writes every managed window to its cell again.
+  @objc private func replaceAllWindows() {
+    gridlockLog("gridlock: re-place all windows")
+    for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
+      tracker?.rescan(app)
+    }
+    engine?.replaceAll()
+  }
+
   /// Brings back every hidden window and turns management off until the next launch.
   @objc private func restoreAllWindows() {
     gridlockLog("gridlock: restore all windows")
@@ -835,6 +955,7 @@ final class AppController: NSObject {
   /// Stops input, then unhides every hidden window.
   private func stopManaging(completion: @escaping @MainActor () -> Void) {
     hotkeys?.unregisterAll()
+    takenChords = []
     tracker?.stop()
     guard let engine else {
       completion()
@@ -925,6 +1046,11 @@ extension AppController: NSMenuDelegate {
     settingsItem.keyEquivalent = ","
     menu.addItem(settingsItem)
     menu.addItem(.separator())
+    if engine?.isManaging == true {
+      let replace = item("Re-place all windows", #selector(replaceAllWindows))
+      replace.toolTip = "Finds windows Gridlock lost and puts every managed window back in its cell"
+      menu.addItem(replace)
+    }
     menu.addItem(item("Restore all windows", #selector(restoreAllWindows)))
     if let hidden = hiddenItem() {
       menu.addItem(hidden)
@@ -966,7 +1092,19 @@ extension AppController: NSApplicationDelegate {
   }
 }
 
+/// The display of an "Apply blueprint…" menu item, with its menu name.
+private final class BlueprintTarget: NSObject {
+  let display: DisplayID
+  let name: String
+
+  init(display: DisplayID, name: String) {
+    self.display = display
+    self.name = name
+  }
+}
+
 /// A split ratio menu choice for one workspace.
+
 private final class RatioChoice: NSObject {
   let workspace: String
   let ratio: Double

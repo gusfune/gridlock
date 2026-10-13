@@ -2,6 +2,23 @@
 import Foundation
 import GridlockConfig
 
+/// Why `ConfigLoader.editKeys` wrote nothing.
+enum KeysEditError: Error, CustomStringConvertible {
+  /// The file on disk is not a valid config. The message names the problem.
+  case invalidConfig(String)
+  /// The file changed while Gridlock edited it.
+  case changedOnDisk
+
+  var description: String {
+    switch self {
+    case .invalidConfig(let message):
+      "gridlock.toml is invalid, so Gridlock did not change it: \(message)"
+    case .changedOnDisk:
+      "gridlock.toml changed while Gridlock saved the hotkey. Try again."
+    }
+  }
+}
+
 /// Loads `~/.config/gridlock/gridlock.toml` and watches it for changes.
 ///
 /// The loader polls the file once per second and compares its content. A poll costs one `stat` and,
@@ -83,6 +100,29 @@ final class ConfigLoader {
     }
   }
 
+  /// Replaces the `[keys]` table with `transform` of the table on disk now, for the hotkeys in
+  /// the settings window. Makes the file from the template first when it does not exist. The caller
+  /// reloads.
+  ///
+  /// It reads the file again, so an edit from an editor since the last poll stays. Nothing is
+  /// written when the file is invalid or changes during the edit.
+  func editKeys(_ transform: ([String: String]) throws -> [String: String]) throws {
+    createTemplateIfMissing()
+    let date = modificationDate()
+    let text = try String(contentsOf: Self.url, encoding: .utf8)
+    let next: String
+    do {
+      next = try editingKeys(text, transform)
+    } catch let error as ConfigError {
+      throw KeysEditError.invalidConfig(error.message)
+    }
+    guard modificationDate() == date else {
+      throw KeysEditError.changedOnDisk
+    }
+    try next.write(to: Self.url, atomically: true, encoding: .utf8)
+    gridlockLog("config: settings wrote [keys]")
+  }
+
   private func poll() {
     let date = modificationDate()
     guard date != modified else {
@@ -148,7 +188,13 @@ final class ConfigLoader {
     # app = "com.apple.systempreferences"
     # float = true
 
-    # [keys]
+    # [[blueprint]]                           # menu > Apply blueprint; same name replaces a built-in
+    # name = "Writing"
+    # summary = "Notes beside a browser"
+    # layout = "h(0.6, cell:notes, cell:web)"
+    # slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
+
+    # [keys]                                  # Settings > Hotkeys rewrites this table
     # "ctrl+alt+tab" = "none"                 # remove a binding
     # "ctrl+cmd+z" = "expand:zoom"
 

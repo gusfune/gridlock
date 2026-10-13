@@ -10,11 +10,14 @@ public struct StoredLayout: Codable, Sendable, Equatable {
   public let layout: String
   /// The cells with tabs on, sorted. `nil` in files from before tab toggles.
   public let tabs: [CellID]?
+  /// The blueprint slots by cell. `nil` without slots and in files from before blueprints.
+  public let slots: [CellID: [String]]?
 
-  public init(base: String, layout: String, tabs: [CellID]? = nil) {
+  public init(base: String, layout: String, tabs: [CellID]? = nil, slots: [CellID: [String]]? = nil) {
     self.base = base
     self.layout = layout
     self.tabs = tabs
+    self.slots = slots
   }
 }
 
@@ -110,16 +113,18 @@ private func applying(
   let workspaces = bases.map { base in
     var layout = base.layout
     var tabs: Set<CellID> = []
+    var slots: [CellID: [String]] = [:]
     if let override = overrides[base.name] {
       consumed.insert(base.name)
       if override.base == base.layout.dsl, let edited = try? parseLayout(override.layout) {
         layout = edited
         tabs = Set(override.tabs ?? [])
+        slots = override.slots ?? [:]
       } else {
         dropped.append(base.name)
       }
     }
-    return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs)
+    return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs, slots: slots)
   }
   return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped, consumedOverrides: consumed)
 }
@@ -151,20 +156,21 @@ public func rebasedOverrides(_ overrides: [String: StoredLayout], from old: Layo
       return stored
     }
     let layout = Layout.split(axis: axis, ratios: ratios, children: children)
-    return StoredLayout(base: new.dsl, layout: layout.dsl, tabs: stored.tabs)
+    return StoredLayout(base: new.dsl, layout: layout.dsl, tabs: stored.tabs, slots: stored.slots)
   }
 }
 
 /// The layout edits of `state`: every workspace whose layout differs from its base in `config`, or
-/// that has a cell with tabs on.
+/// that has a cell with tabs on or a blueprint slot.
 public func layoutOverrides(of state: State, config: Config) -> [String: StoredLayout] {
   var overrides: [String: StoredLayout] = [:]
   for workspace in state.workspaces {
     let base = config.baseLayout(of: workspace.name).dsl
     let layout = workspace.layout.dsl
-    if layout != base || !workspace.tabbedCells.isEmpty {
+    if layout != base || !workspace.tabbedCells.isEmpty || !workspace.slots.isEmpty {
       let tabs = workspace.tabbedCells.isEmpty ? nil : workspace.tabbedCells.sorted()
-      overrides[workspace.name] = StoredLayout(base: base, layout: layout, tabs: tabs)
+      let slots = workspace.slots.isEmpty ? nil : workspace.slots
+      overrides[workspace.name] = StoredLayout(base: base, layout: layout, tabs: tabs, slots: slots)
     }
   }
   return overrides

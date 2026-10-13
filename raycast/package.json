@@ -1,0 +1,244 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "gridlock",
+  "title": "Gridlock",
+  "description": "Run Gridlock window commands from Raycast.",
+  "icon": "extension-icon.png",
+  "author": "gusfune",
+  "categories": [
+    "Productivity",
+    "System"
+  ],
+  "license": "MIT",
+  "platforms": [
+    "macOS"
+  ],
+  "commands": [
+    {
+      "name": "grid-move-left",
+      "title": "Grid: Move Window Left",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `move:left` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-move-right",
+      "title": "Grid: Move Window Right",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `move:right` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-move-up",
+      "title": "Grid: Move Window Up",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `move:up` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-move-down",
+      "title": "Grid: Move Window Down",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `move:down` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-focus-left",
+      "title": "Grid: Focus Cell Left",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `focus:left` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-focus-right",
+      "title": "Grid: Focus Cell Right",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `focus:right` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-focus-up",
+      "title": "Grid: Focus Cell Up",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `focus:up` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-focus-down",
+      "title": "Grid: Focus Cell Down",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `focus:down` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-swap-left",
+      "title": "Grid: Swap Cell Left",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `swap:left` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-swap-right",
+      "title": "Grid: Swap Cell Right",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `swap:right` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-swap-up",
+      "title": "Grid: Swap Cell Up",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `swap:up` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-swap-down",
+      "title": "Grid: Swap Cell Down",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `swap:down` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-zoom",
+      "title": "Grid: Zoom Cell",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `expand:zoom` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-expand-horizontal",
+      "title": "Grid: Expand Cell Horizontally",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `expand:h` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-expand-vertical",
+      "title": "Grid: Expand Cell Vertically",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `expand:v` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-split-horizontal",
+      "title": "Grid: Split Side by Side",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `split:h` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-split-vertical",
+      "title": "Grid: Split Top and Bottom",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `split:v` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-float",
+      "title": "Grid: Float or Tile Window",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `float:toggle` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-next-tab",
+      "title": "Grid: Next Tab",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `tab:next` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-previous-tab",
+      "title": "Grid: Previous Tab",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `tab:prev` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-next-display",
+      "title": "Grid: Send Window to Next Display",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `display:next` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-previous-display",
+      "title": "Grid: Send Window to Previous Display",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `display:prev` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-reload-config",
+      "title": "Grid: Reload Config",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `config:reload` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-show-tab",
+      "title": "Grid: Show Tab",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `tab:<target>` command.",
+      "mode": "no-view",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "text",
+          "placeholder": "Tab 1-9",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "grid-show-workspace",
+      "title": "Grid: Show Workspace",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `workspace:<target>` command.",
+      "mode": "no-view",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "text",
+          "placeholder": "Number or name",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "grid-send-to-workspace",
+      "title": "Grid: Send Window to Workspace",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `send:<target>` command.",
+      "mode": "no-view",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "text",
+          "placeholder": "Number or name",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "2.6.0"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "2.2.0",
+    "@types/node": "22.19.17",
+    "@types/react": "19.0.10",
+    "eslint": "9.39.5",
+    "prettier": "3.9.9",
+    "typescript": "6.0.3"
+  },
+  "scripts": {
+    "build": "ray build",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "format": "prettier --write src",
+    "lint": "ray lint",
+    "test": "node --experimental-test-module-mocks --import ./test/setup.mts --test 'test/**/*.test.mts'",
+    "typecheck": "tsc"
+  }
+}

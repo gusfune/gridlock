@@ -20,6 +20,10 @@ import SwiftUI
 /// the active window in the window's own top colour. Hover shows a lock. A click on the lock goes
 /// nowhere else and uncovers the buttons for `unlockDuration`.
 ///
+/// Empty cells (M9): a placeholder panel fills the body of an empty cell with "Drop a window here".
+/// It sits just above the desktop icons, so it never covers an app window. A click focuses the cell,
+/// so the next new window goes there.
+///
 /// Tooltips: the app is in the background, so AppKit tooltips do not show. A click-through panel
 /// shows the label of the hovered control instead.
 @MainActor
@@ -31,8 +35,7 @@ final class HeaderOverlay {
   private static let tooltipDelay = Duration.milliseconds(500)
   /// How often visible windows are sampled again, so corner and cover colours follow the content.
   private static let resampleInterval: TimeInterval = 3
-  private var panels: [CellRef: (panel: NSPanel, host: HeaderHostingView, block: NSPanel, fill: NSPanel)] =
-    [:]
+  private var panels: [CellRef: PanelSet] = [:]
   private let sampler = CornerSampler()
   private let styles = HeaderStyleStore()
   /// Windows whose title-bar buttons are uncovered, until the date.
@@ -177,6 +180,7 @@ final class HeaderOverlay {
       entry.panel.orderOut(nil)
       entry.block.orderOut(nil)
       entry.fill.orderOut(nil)
+      entry.placeholder.orderOut(nil)
       panels[ref] = nil
     }
     activeWindows = headers.reduce(into: [:]) { $0[$1.cell] = $1.activeWindow }
@@ -235,6 +239,25 @@ final class HeaderOverlay {
     }
     showBlock(entry.block, for: header)
     showFill(entry.fill, for: header)
+    showPlaceholder(entry.placeholder, for: header)
+  }
+
+  /// Fills the body of an empty cell with the empty-cell state. Hides for a cell with tabs.
+  private func showPlaceholder(_ placeholder: NSPanel, for header: Header) {
+    guard let frame = header.bodyFrame, let host = placeholder.contentView as? EmptyCellHostingView else {
+      placeholder.orderOut(nil)
+      return
+    }
+    let cell = header.cell
+    host.rootView = EmptyCellView(
+      name: header.name, slotApps: header.slotApps, isRounded: isRounded,
+      onFocus: { [weak self] in self?.engine?.send(.focus(cell)) },
+      onLaunch: { [weak self] url in
+        self?.engine?.send(.focus(cell))
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+      })
+    placeholder.setFrame(appKitFrame(frame), display: true)
+    placeholder.orderFront(nil)
   }
 
   /// Covers the title-bar buttons of the active window, unless the user unlocked them.
@@ -330,7 +353,7 @@ final class HeaderOverlay {
     fill.order(.below, relativeTo: Int(window))
   }
 
-  private func makePanel() -> (panel: NSPanel, host: HeaderHostingView, block: NSPanel, fill: NSPanel) {
+  private func makePanel() -> PanelSet {
     let panel = makeWindowPanel()
     let host = HeaderHostingView(
       rootView: HeaderView(
@@ -343,8 +366,17 @@ final class HeaderOverlay {
     block.contentView = BlockView()
     let fill = makeWindowPanel()
     fill.ignoresMouseEvents = true
-    return (panel, host, block, fill)
+    let placeholder = makeWindowPanel()
+    placeholder.level = Self.placeholderLevel
+    placeholder.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenNone]
+    placeholder.contentView = EmptyCellHostingView(
+      rootView: EmptyCellView(name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _ in }))
+    return PanelSet(panel: panel, host: host, block: block, fill: fill, placeholder: placeholder)
   }
+
+  /// Just above the desktop icons and below every app window.
+  private static let placeholderLevel = NSWindow.Level(
+    rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
 
   /// A panel that sits at `.normal` level next to a managed window and never activates Gridlock.
   private func makeWindowPanel() -> NSPanel {
@@ -405,6 +437,18 @@ final class HeaderOverlay {
       NSCursor.closedHand.set()
     }
   }
+}
+
+/// The panels of one cell header.
+private struct PanelSet {
+  let panel: NSPanel
+  let host: HeaderHostingView
+  /// Covers the macOS title-bar buttons.
+  let block: NSPanel
+  /// Fills the corner cut-outs behind the active window.
+  let fill: NSPanel
+  /// The empty-cell state in the body of an empty cell.
+  let placeholder: NSPanel
 }
 
 /// Converts an AX frame (top-left origin on the primary display) to AppKit coordinates.
@@ -753,7 +797,7 @@ private struct TabButton: View {
 
 /// The app icon for a bundle ID, cached because the header redraws on every change.
 @MainActor
-private func appIcon(_ bundleID: String) -> NSImage? {
+func appIcon(_ bundleID: String) -> NSImage? {
   if let cached = iconCache[bundleID] {
     return cached
   }

@@ -397,3 +397,47 @@ struct TomlEditTests {
     #expect(throws: ConfigError.self) { try parseConfig("split-browser-tabs = 1\n") }
   }
 }
+
+@Suite("replacingTable and editingKeys")
+struct KeysEditTests {
+  @Test("adds a table at the end when the file has none")
+  func addsTable() throws {
+    let edited = replacingTable("gap = 4\n", name: "keys", entries: ["ctrl+alt+x": "none"])
+    #expect(edited == "gap = 4\n\n[keys]\n\"ctrl+alt+x\" = \"none\"\n")
+    #expect(try parseConfig(edited).keyOverrides == ["ctrl+alt+x": "none"])
+    #expect(replacingTable("gap = 4\n", name: "keys", entries: [:]) == "gap = 4\n")
+  }
+
+  @Test("replaces a table in the middle and keeps the tables after it")
+  func middle() throws {
+    let text = "gap = 4\n[keys]\n# old\n\"ctrl+alt+x\" = \"none\"\n\n[[rule]]\napp = \"a\"\nfloat = true\n"
+    let edited = replacingTable(text, name: "keys", entries: ["ctrl+cmd+\\": "split:h"])
+    #expect(
+      edited == "gap = 4\n[keys]\n\"ctrl+cmd+\\\\\" = \"split:h\"\n\n[[rule]]\napp = \"a\"\nfloat = true\n")
+    let config = try parseConfig(edited)
+    #expect(config.keyOverrides == ["ctrl+cmd+\\": "split:h"])
+    #expect(config.rules.count == 1)
+    #expect(replacingTable(edited, name: "keys", entries: ["ctrl+cmd+\\": "split:h"]) == edited)
+  }
+
+  @Test("empty entries remove the table, also at the end of the file")
+  func removes() throws {
+    let text = "gap = 4\n\n[keys]\n\"ctrl+alt+x\" = \"none\"\n"
+    let edited = replacingTable(text, name: "keys", entries: [:])
+    #expect(edited == "gap = 4\n\n")
+    #expect(try parseConfig(edited).keyOverrides.isEmpty)
+  }
+
+  @Test("editingKeys keeps the overrides on disk and rejects an invalid file")
+  func editing() throws {
+    let text = "[keys]\n\"ctrl+cmd+z\" = \"expand:zoom\"\n"
+    let edited = try editingKeys(text) {
+      $0.merging(["ctrl+alt+up": "none", "ctrl+cmd+up": "move:up"]) { _, new in new }
+    }
+    #expect(
+      try parseConfig(edited).keyOverrides == [
+        "ctrl+cmd+z": "expand:zoom", "ctrl+alt+up": "none", "ctrl+cmd+up": "move:up",
+      ])
+    #expect(throws: ConfigError.self) { try editingKeys("gap = \"x\"\n") { $0 } }
+  }
+}

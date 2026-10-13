@@ -32,8 +32,9 @@ An ad-hoc build loses the Accessibility permission on each rebuild. To keep it, 
 
 1. Open Gridlock. The Welcome window opens, and the menu bar shows a grid icon. Gridlock has no Dock icon.
 2. Read the short tour, then click Allow for Accessibility and turn on Gridlock in System Settings. Screen Recording is optional. It gives the window button cover and the corner fill the title-bar colour.
-3. Click "Start using Gridlock". The button stays off until Accessibility is on. Gridlock does not move windows before you click it.
-4. Open the menu and look at the Setup submenu. Each failed check opens the setting that fixes it.
+3. Pick a starting layout, or click "Keep my layout". Gridlock applies the blueprint to your main display a few seconds after it starts.
+4. Click "Start using Gridlock". The button stays off until Accessibility is on. Gridlock does not move windows before you click it.
+5. Open the menu and look at the Setup submenu. Each failed check opens the setting that fixes it.
 
 "Welcome to Gridlock…" in the menu opens the window again. When Accessibility is off at launch, the window opens at the permissions page.
 
@@ -57,6 +58,12 @@ Each cell has a header. The header shows these controls from left to right:
 
 Hover over a control to see its label.
 
+An empty cell shows "Drop a window here" in its body. Drag a window or a tab in, or click the cell so the next new window goes there. A cell from a blueprint also shows "Open <app>" buttons for the installed apps of its slot.
+
+To start from a ready grid, open the menu and choose "Apply blueprint…" in the section of a display. A window opens on that display. Pick a blueprint and click Apply. Gridlock replaces the layout of the visible workspace and moves each open window into the cell of its app. The built-in blueprints are Focus (editor and browser), Code (editor, browser, and terminal), Comms (chat, mail, and calendar), Columns, Quarters, and Wide. A new window of a slot app goes to its slot cell; a `[[rule]]` wins over a slot. Cells that no window fills stay empty until their first window. "Reset to config layout" in the same window brings back the TOML layout.
+
+When a window is lost, for example off screen or out of its cell after the app fought Gridlock, choose "Re-place all windows" in the menu. Gridlock looks for managed windows it missed and writes every managed window to its cell again. Hidden workspaces stay hidden.
+
 Drag the header background onto another cell to swap the two cells. While you drag, the cursor is a grabbing hand and the target cell shows "Lock App here" for a window or "Swap cells" for a header. Drag a window by its title bar onto another cell to move it there.
 
 Gridlock covers the macOS close, minimize, and zoom buttons of managed windows. The cover has the colour of the window's title bar when Gridlock has the Screen Recording permission. Hover shows a lock. Click the lock to uncover the buttons for 15 seconds. Keyboard shortcuts such as Cmd-W and Cmd-M still work.
@@ -64,6 +71,8 @@ Gridlock covers the macOS close, minimize, and zoom buttons of managed windows. 
 Gridlock manages all regular apps by default. To stop or start managing an app, make it the frontmost app, open the Gridlock menu, and click "Manage <app>". The change applies at once. Windows of a newly managed app go to the cell closest to where they are. An app that had windows off screen when Gridlock started joins the grid when you activate it. Windows that stay above other windows, such as Chrome picture-in-picture or an always-on-top window, are never managed.
 
 The default keys follow the Magnet chords. If Magnet runs at the same time, disable its shortcuts, because both apps react to the same keys.
+
+To change a shortcut, open Settings > Hotkeys, click the shortcut, and press the new keys. Escape cancels and Delete removes the shortcut. The tab covers next and previous tab, move tab left, right, up, and down, and split side by side or top and bottom. Gridlock saves the change to the `[keys]` table of `gridlock.toml` and rewrites that table, so comments inside it go. A warning icon marks a shortcut that another app holds. For other commands, edit `[keys]` by hand.
 
 | Keys | Command |
 |---|---|
@@ -80,6 +89,10 @@ The default keys follow the Magnet chords. If Magnet runs at the same time, disa
 | Ctrl-Opt-Cmd-Left, Right | Send the window to the previous or next display |
 | Ctrl-Opt-Space | Float the window, or tile it again |
 | Ctrl-Opt-Shift-R | Reload the config |
+
+### Raycast
+
+The `raycast/` folder holds a Raycast extension. Each command in the table above is a Raycast command whose title starts with "Grid:", for example "Grid: Move Window Left". Type "grid" in Raycast to list them. You can give each one a Raycast hotkey or alias. "Grid: Show Tab", "Grid: Show Workspace", and "Grid: Send Window to Workspace" take a number or workspace name as an argument. Raycast closes, and Gridlock runs the command on the window that had focus. To load the extension, run `npm install` and `npm run dev` in `raycast/`. The extension posts the `dev.gridlock.command` notification through `osascript`, so it needs no permission.
 
 ## Config
 
@@ -109,12 +122,18 @@ cell = "chat"
 app = "com.apple.systempreferences"
 float = true
 
+[[blueprint]]
+name = "Writing"                          # the same name as a built-in replaces it
+summary = "Notes beside a browser"
+layout = "h(0.6, cell:notes, cell:web)"
+slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
+
 [keys]
 "ctrl+alt+tab" = "none"                   # remove a binding
 "ctrl+cmd+z" = "expand:zoom"
 ```
 
-A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. "Settings…" in the menu (Cmd-, while the menu is open) opens a window with three tabs. Appearance has the gap, the header height, Rounded corners, Fill window corners, and the two tint toggles. Behaviour has the browser tab split and the list of managed or ignored apps. Advanced has the window ID toggle and the config and log buttons. The settings that have a TOML key write that key to the file. "Show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
+A `[[blueprint]]` slot is `"cell = app, app"` with bundle IDs or the groups `@browser`, `@editor`, `@terminal`, `@chat`, `@mail`, `@calendar`, and `@notes`. Custom blueprints come first in the menu. A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. "Settings…" in the menu (Cmd-, while the menu is open) opens a window with three tabs. Appearance has the gap, the header height, Rounded corners, Fill window corners, and the two tint toggles. Behaviour has the browser tab split and the list of managed or ignored apps. Advanced has the window ID toggle and the config and log buttons. The settings that have a TOML key write that key to the file. "Show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. A saved split stays until you change the layout of that workspace in the TOML file.
 
 ## Recovery
 
@@ -146,6 +165,7 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 | `make test` | Unit tests of `Packages/GridlockKit` |
 | `make integration` | End-to-end checks with TextEdit and Finder. Do not touch the mouse while they run. |
 | `make format` | swift-format |
+| `npm test` in `raycast/` | Tests of the Raycast extension |
 | `make release VERSION=x.y.z` | Signed and notarized zip, and the cask, in `.build/release`. A pre-release such as `1.0.0-beta.1` shows as "1.0.0 Beta 1" in About. |
 
 `make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile).

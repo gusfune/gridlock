@@ -29,6 +29,8 @@ public struct Config: Sendable, Equatable {
   public let rules: [Rule]
   /// The default keymap with the `[keys]` overrides.
   public let keymap: [KeyChord: Command]
+  /// The `[keys]` table as written, chord text to command text. The settings window edits it.
+  public let keyOverrides: [String: String]
   /// The apps Gridlock manages. `nil` means all regular apps.
   public let managedApps: [String]?
   /// Apps Gridlock never manages, also when `managedApps` is `nil`.
@@ -39,6 +41,8 @@ public struct Config: Sendable, Equatable {
   public let cornerFill: Bool
   /// `true` makes a split of a browser window with more than one tab move only the active tab.
   public let splitBrowserTabs: Bool
+  /// The `[[blueprint]]` tables in file order, then the built-in blueprints they do not replace.
+  public let blueprints: [Blueprint]
 
   /// The config without a `gridlock.toml`.
   public static let defaults: Config = {
@@ -98,6 +102,7 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   let keys = try top.stringTable("keys")
   let workspaceTables = try top.tables("workspace")
   let ruleTables = try top.tables("rule")
+  let blueprintTables = try top.tables("blueprint")
   try top.rejectUnknownKeys()
 
   var workspaces: [WorkspaceConfig] = []
@@ -122,6 +127,19 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
     return rule
   }
 
+  var blueprints: [Blueprint] = []
+  for (index, table) in blueprintTables.enumerated() {
+    var reader = TableReader(table: table, context: "blueprint \(index + 1)")
+    let blueprint = try reader.blueprint()
+    try reader.rejectUnknownKeys()
+    guard !blueprints.contains(where: { $0.name == blueprint.name }) else {
+      throw reader.failure("name \"\(blueprint.name)\" is used twice")
+    }
+    blueprints.append(blueprint)
+  }
+  let custom = Set(blueprints.map(\.name))
+  blueprints += builtInBlueprints.filter { !custom.contains($0.name) }
+
   let keymap: [KeyChord: Command]
   do {
     keymap = try parseKeymap(defaultKeymap, overrides: keys)
@@ -132,9 +150,10 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   return Config(
     settings: FrameSettings(gap: gap, headerHeight: headerHeight), layout: layout,
     workspacesPerDisplay: perDisplay, workspaces: workspaces, rules: rules, keymap: keymap,
+    keyOverrides: keys,
     managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners,
     cornerFill: cornerFill,
-    splitBrowserTabs: splitBrowserTabs
+    splitBrowserTabs: splitBrowserTabs, blueprints: blueprints
   )
 }
 
@@ -337,6 +356,53 @@ private struct TableReader {
     } catch {
       throw failure("title \"\(title ?? "")\" is not a valid regular expression")
     }
+  }
+
+  /// A `[[blueprint]]`: `name`, `layout`, optional `summary`, and optional `slots`. A slot is
+  /// `"<cell> = <app>, <app>"`, where `@group` expands to an `appGroups` list.
+  mutating func blueprint() throws(ConfigError) -> Blueprint {
+    guard let name = try string("name"), !name.isEmpty else {
+      throw failure("needs a name")
+    }
+    guard let layout = try layout("layout") else {
+      throw failure("needs a layout")
+    }
+    let summary = try string("summary") ?? ""
+    var slots: [CellID: [String]] = [:]
+    for entry in try strings("slots") ?? [] {
+      let parts = entry.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+      guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+        throw failure("slot \"\(entry)\" must look like \"cell = app, app\"")
+      }
+      let cell = parts[0]
+      guard layout.name(of: cell) != nil else {
+        throw failure("slot cell \"\(cell)\" does not exist in the layout")
+      }
+      guard slots[cell] == nil else {
+        throw failure("cell \"\(cell)\" has two slots")
+      }
+      var apps: [String] = []
+      for app in parts[1].split(separator: ",", omittingEmptySubsequences: false).map({
+        $0.trimmingCharacters(in: .whitespaces)
+      }) {
+        guard !app.isEmpty else {
+          throw failure("slot \"\(entry)\" has an empty app")
+        }
+        let expanded: [String]
+        if app.hasPrefix("@") {
+          guard let group = appGroups[String(app.dropFirst())] else {
+            let known = appGroups.keys.sorted().map { "@\($0)" }.joined(separator: ", ")
+            throw failure("unknown app group \"\(app)\" (known: \(known))")
+          }
+          expanded = group
+        } else {
+          expanded = [app]
+        }
+        apps += expanded.filter { !apps.contains($0) }
+      }
+      slots[cell] = apps
+    }
+    return Blueprint(name: name, summary: summary, layout: layout, slots: slots)
   }
 
   func rejectUnknownKeys() throws(ConfigError) {

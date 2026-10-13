@@ -72,6 +72,12 @@ public enum Event: Sendable, Hashable {
   /// tabs to the cell closest to where their cell was, in the same workspace, or in the first
   /// workspace of the same display.
   case reconfigure(FrameSettings, workspaces: [Workspace], rules: [Rule])
+  /// Replaces the layout of a workspace, such as with a blueprint. Each window goes to its cell in
+  /// `placements`. A window with no valid entry goes to the cell closest to where it was. `slots`
+  /// replace the workspace slots. Tabs settings and the expansion reset, and the first cell gets
+  /// focus when the workspace is visible.
+  case applyLayout(
+    workspace: String, layout: Layout, slots: [CellID: [String]], placements: [WindowID: CellID])
 }
 
 /// A side effect for the engine to apply through AX and the overlay.
@@ -167,6 +173,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.toggleFloat()
   case .reconfigure(let settings, let workspaces, let rules):
     next.reconfigure(settings, workspaces: workspaces, rules: rules)
+  case .applyLayout(let workspace, let layout, let slots, let placements):
+    raises = next.applyLayout(workspace, layout: layout, slots: slots, placements: placements)
   }
   if event.removesEmptiedCells {
     next.removeEmptiedCells(since: state)
@@ -197,7 +205,7 @@ extension State {
     if hinted == nil, rule == .float {
       return []
     }
-    let explicit = hinted ?? rule.flatMap(ruleCell)
+    let explicit = hinted ?? rule.flatMap(ruleCell) ?? slotCell(for: info.bundleID)
     let fallback = explicit == nil ? focus.map { cellForNewWindow($0) } : nil
     guard let target = explicit ?? fallback else {
       return []
@@ -420,6 +428,7 @@ extension State {
     workspaces[index].layout = layout
     workspaces[index].cells[ref.cell] = nil
     workspaces[index].tabbedCells.remove(ref.cell)
+    workspaces[index].slots[ref.cell] = nil
     if workspaces[index].lastFocus == ref.cell {
       workspaces[index].lastFocus = nil
     }
@@ -587,6 +596,37 @@ extension State {
     }
   }
 
+  /// Windows keep their tab order within each old cell. Gridlock never drops a window.
+  fileprivate mutating func applyLayout(
+    _ name: String, layout: Layout, slots: [CellID: [String]], placements: [WindowID: CellID]
+  ) -> [WindowID] {
+    guard let index = workspaceIndex(name), let first = layout.cellIDs.first else {
+      return []
+    }
+    let old = workspaces[index]
+    let oldCenters = old.layout.cellIDs.reduce(into: [CellID: CGPoint]()) { centers, id in
+      centers[id] = relativeCenter(of: CellRef(workspace: name, cell: id))
+    }
+    var fresh = Workspace(name: name, display: old.home, layout: layout, slots: slots)
+    fresh.display = old.display
+    workspaces[index] = fresh
+    for id in old.layout.cellIDs {
+      for window in old.cells[id]?.windows ?? [] {
+        let placed = placements[window].flatMap { layout.name(of: $0) == nil ? nil : $0 }
+        let closest = oldCenters[id].flatMap { closestCell(in: name, to: $0)?.cell }
+        update(CellRef(workspace: name, cell: placed ?? closest ?? first)) { $0.append(window) }
+      }
+    }
+    guard isActive(name) else {
+      if focus?.workspace == name {
+        focus = nil
+      }
+      return []
+    }
+    focus = CellRef(workspace: name, cell: first)
+    return layout.cellIDs.compactMap { workspaces[index].cells[$0]?.active }
+  }
+
   // MARK: Helpers
 
   /// Keeps each display's active workspace when it is still there. Otherwise a display shows a
@@ -652,6 +692,23 @@ extension State {
   /// Returns `ref` when that cell exists.
   private func existing(_ ref: CellRef) -> CellRef? {
     contents(of: ref) == nil ? nil : ref
+  }
+
+  /// The first cell whose blueprint slot lists `bundleID`: the focused workspace first, then the
+  /// others in order, each in layout order.
+  private func slotCell(for bundleID: String) -> CellRef? {
+    let names = (focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)
+    for name in names {
+      guard let index = workspaceIndex(name) else {
+        continue
+      }
+      let workspace = workspaces[index]
+      if let cell = workspace.layout.cellIDs.first(where: { workspace.slots[$0]?.contains(bundleID) == true })
+      {
+        return CellRef(workspace: name, cell: cell)
+      }
+    }
+    return nil
   }
 
   /// Resolves a rule target to a cell. Without a workspace, the focused workspace is tried first.
@@ -814,7 +871,7 @@ extension Event {
   fileprivate var removesEmptiedCells: Bool {
     switch self {
     case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .fitCell,
-      .removeEmptyCells:
+      .removeEmptyCells, .applyLayout:
       false
     default:
       true

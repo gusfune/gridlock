@@ -33,6 +33,11 @@ public struct Header: Sendable, Equatable {
   public let hasTabs: Bool
   /// `true` for an empty cell that is not the last cell of its workspace.
   public let isRemovable: Bool
+  /// The window area below the header in AX space, only for an empty cell. The overlay shows the
+  /// empty-cell state there.
+  public let bodyFrame: CGRect?
+  /// The bundle IDs of the cell's blueprint slot, in order. Empty without a slot.
+  public let slotApps: [String]
 
   /// The active window, or `nil` for an empty cell or a hidden active window.
   public var activeWindow: WindowID? {
