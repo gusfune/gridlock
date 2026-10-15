@@ -20,6 +20,9 @@ final class AppController: NSObject {
   /// The longest wait for apps to take back their windows when Gridlock quits.
   private static let quitTimeout = Duration.seconds(3)
   private static let emptyCellDelay = Duration.seconds(8)
+  /// The wait after the last display change before Gridlock re-places all windows. macOS moves the
+  /// windows of a removed display a moment after the notification, and sends no move event.
+  private static let displaySettleDelay = Duration.seconds(2)
 
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private let sentinels = SpaceSentinels()
@@ -53,6 +56,8 @@ final class AppController: NSObject {
   private var pendingBlueprint: Blueprint?
   /// `true` from engine start until the startup cleanup of empty cells.
   private var isAwaitingEmptyCells = false
+  /// The pending re-place after a display change. A newer display change cancels it.
+  private var displaySettleTask: Task<Void, Never>?
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
@@ -417,7 +422,8 @@ final class AppController: NSObject {
   }
 
   /// Remaps workspaces: a new display gets new workspaces, the workspaces of a removed display
-  /// move to the primary display, and they go back when it returns.
+  /// move to the primary display, and they go back when it returns. When the changes stop, every
+  /// window goes to its cell or parking frame again.
   @objc private func screensChanged() {
     guard let engine, engine.isManaging else {
       return
@@ -431,6 +437,14 @@ final class AppController: NSObject {
     engine.send(.displaysChanged(displays, added: added))
     sentinels.install()
     spaceChanged()
+    displaySettleTask?.cancel()
+    displaySettleTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.displaySettleDelay)
+      guard !Task.isCancelled else {
+        return
+      }
+      self?.replaceAllWindows()
+    }
   }
 
   @objc private func commandReceived(_ note: Notification) {

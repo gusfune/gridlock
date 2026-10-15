@@ -62,7 +62,7 @@ An empty cell shows "Drop a window here" in its body. Drag a window or a tab in,
 
 To start from a ready grid, open the menu and choose "Apply blueprint…" in the section of a display. A window opens on that display. Pick a blueprint and click Apply. Gridlock replaces the layout of the visible workspace and moves each open window into the cell of its app. The built-in blueprints are Focus (editor and browser), Code (editor, browser, and terminal), Comms (chat, mail, and calendar), Columns, Quarters, and Wide. A new window of a slot app goes to its slot cell; a `[[rule]]` wins over a slot. Cells that no window fills stay empty until their first window. "Reset to config layout" in the same window brings back the TOML layout.
 
-When a window is lost, for example off screen or out of its cell after the app fought Gridlock, choose "Re-place all windows" in the menu. Gridlock looks for managed windows it missed and writes every managed window to its cell again. Hidden workspaces stay hidden.
+When a window is lost, for example off screen or out of its cell after the app fought Gridlock, choose "Re-place all windows" in the menu. Gridlock looks for managed windows it missed and writes every managed window to its cell again. Hidden workspaces stay hidden. Gridlock does the same 2 seconds after the last display change, so the windows of a removed display go to their cells or hide.
 
 Drag the header background onto another cell to swap the two cells. While you drag, the cursor is a grabbing hand and the target cell shows "Lock App here" for a window or "Swap cells" for a header. Drag a window by its title bar onto another cell to move it there.
 
