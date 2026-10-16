@@ -218,6 +218,20 @@ struct ReducerTests {
         == CellRef(workspace: "dev", cell: "top"))
   }
 
+  @Test("a reload puts a window in its placement cell, and ignores a placement in a missing cell")
+  func reloadPlacements() throws {
+    let start = run(try makeState(), [.focus(chat), .windowAppeared(window(1)), .windowAppeared(window(2))]).0
+    let wide = Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:right)"))
+    let moved = reduce(
+      start,
+      .reconfigure(
+        start.settings, workspaces: [wide], rules: [],
+        placements: [1: CellRef(workspace: "dev", cell: "code"), 2: CellRef(workspace: "dev", cell: "gone")])
+    ).0
+    #expect(moved.cell(of: 1) == CellRef(workspace: "dev", cell: "code"))
+    #expect(moved.cell(of: 2) == CellRef(workspace: "dev", cell: "right"))
+  }
+
   @Test("rules apply only when a window is first seen")
   func manualBeatsRule() throws {
     let (state, effects) = run(

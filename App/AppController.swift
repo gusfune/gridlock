@@ -20,6 +20,9 @@ final class AppController: NSObject {
   /// The longest wait for apps to take back their windows when Gridlock quits.
   private static let quitTimeout = Duration.seconds(3)
   private static let emptyCellDelay = Duration.seconds(8)
+  /// The wait after the last display change before Gridlock loads the layouts of the new setup.
+  /// macOS sends several changes in a row when a display comes or goes.
+  private static let displaySettleDelay = Duration.seconds(2)
 
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private let sentinels = SpaceSentinels()
@@ -60,6 +63,9 @@ final class AppController: NSObject {
   private var pendingBlueprint: Blueprint?
   /// `true` from engine start until the startup cleanup of empty cells.
   private var isAwaitingEmptyCells = false
+  /// The pending setup switch after a display change. Nothing is saved while it waits, so a short
+  /// display flicker does not overwrite the saved layouts.
+  private var displaySettleTask: Task<Void, Never>?
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
@@ -192,12 +198,13 @@ final class AppController: NSObject {
     let config = loader.config
     applied = config
     let displays = currentDisplays()
-    let plan = plan(config, displays: displays, overrides: store.launch.layoutOverrides)
+    let setup = store.useSetup(setupKey(displays))
+    let plan = plan(config, displays: displays, overrides: setup.layoutOverrides)
     logDropped(plan)
     var state = State(
       settings: config.settings, displays: displays, workspaces: plan.workspaces, rules: config.rules)
     // The saved list ends with the focused workspace, so focus lands there.
-    for name in store.launch.activeWorkspaces {
+    for name in setup.activeWorkspaces {
       state = reduce(state, .activateWorkspace(name)).0
     }
     let backend = AXWindowBackend()
@@ -486,7 +493,7 @@ final class AppController: NSObject {
 
   /// Writes the layout edits, the window cells, and the visible workspaces to `state.json`.
   private func saveState() {
-    guard let engine else {
+    guard let engine, displaySettleTask == nil else {
       return
     }
     let state = engine.state
@@ -537,8 +544,9 @@ final class AppController: NSObject {
     }
   }
 
-  /// Remaps workspaces: a new display gets new workspaces, the workspaces of a removed display
-  /// move to the primary display, and they go back when it returns.
+  /// Remaps workspaces at once: a new display gets new workspaces, and the workspaces of a removed
+  /// display move to the primary display. When the changes stop, `switchSetup` loads the layouts
+  /// of the new setup.
   @objc private func screensChanged() {
     guard let engine, engine.isManaging else {
       return
@@ -546,6 +554,7 @@ final class AppController: NSObject {
     defer {
       sentinels.install()
       spaceChanged()
+      scheduleSetupSwitch()
     }
     guard !isTransitioning else {
       needsReconcile = true
@@ -566,6 +575,56 @@ final class AppController: NSObject {
     store.consumeArchived(added.consumedOverrides)
     gridlockLog("gridlock: \(displays.count) display(s), \(added.workspaces.count) new workspace(s)")
     engine.send(.displaysChanged(displays, added: added.workspaces))
+  }
+
+  /// Runs `switchSetup` once the display changes stop for `displaySettleDelay`.
+  private func scheduleSetupSwitch() {
+    displaySettleTask?.cancel()
+    displaySettleTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.displaySettleDelay)
+      guard let self, !Task.isCancelled else {
+        return
+      }
+      self.displaySettleTask = nil
+      self.switchSetup()
+    }
+  }
+
+  /// Loads the layouts of the connected display setup, and moves each window to the cell it had
+  /// the last time this setup was connected. Other windows go to the closest cell. During an
+  /// edition transition, the switch waits for the next settle period.
+  private func switchSetup() {
+    guard let engine, engine.isManaging else {
+      return
+    }
+    guard !isTransitioning else {
+      scheduleSetupSwitch()
+      return
+    }
+    let displays = currentDisplays()
+    let key = setupKey(displays)
+    let setup = store.useSetup(key)
+    let plan = plan(applied, displays: displays, overrides: setup.layoutOverrides)
+    logDropped(plan)
+    let placements = savedPlacements(engine)
+    gridlockLog("gridlock: display setup \(key), \(placements.count) window(s) back in their saved cells")
+    engine.send(
+      .reconfigure(
+        applied.settings, workspaces: plan.workspaces, rules: applied.rules, placements: placements))
+  }
+
+  /// The saved cells of the managed windows in the current setup. Cost: O(n²) in the window count,
+  /// for the per-app creation order.
+  private func savedPlacements(_ engine: Engine) -> [WindowID: CellRef] {
+    let windows = engine.state.workspaces.flatMap { $0.cells.values.flatMap(\.windows) }.compactMap { id in
+      engine.managedWindow(id).map { (id: id, pid: $0.pid, info: $0.info) }
+    }
+    return windows.reduce(into: [:]) { placements, window in
+      let order = windows.filter { $0.pid == window.pid && $0.id < window.id }.count
+      if let target = store.takeHint(id: window.id, pid: window.pid, info: window.info, order: order) {
+        placements[window.id] = target.cell
+      }
+    }
   }
 
   @objc private func commandReceived(_ note: Notification) {

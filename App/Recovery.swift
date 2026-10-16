@@ -31,21 +31,23 @@ final class StateStore {
   let isSameSession: Bool
   /// The hide records from the file at launch, for startup recovery. Empty after another boot.
   let launchHides: [StoredHide]
-  /// The file content at launch.
-  let launch: StateFile
+  /// The display setup whose state `save` writes, set by `useSetup`.
+  private var setupKey = ""
   /// Minimized windows from before a restart that the user has not restored yet. They stay in the
   /// file next to the engine's records.
   var leftovers: [StoredHide] = [] {
     didSet { write() }
   }
-  /// Layout edits of workspaces the Free edition does not plan. Kept apart from the live edits, so a
-  /// downgrade, a restart, or a disconnect does not lose them.
+  /// Layout edits of workspaces the Free edition does not plan, in the current setup. Kept apart
+  /// from the live edits, so a downgrade, a restart, or a disconnect does not lose them.
   private(set) var gatedOverrides: [String: StoredLayout] = [:] {
     didSet { write() }
   }
   private var file: StateFile
+  /// The content on disk, so `write` skips a write that changes nothing.
+  private var written: StateFile?
   private var current: [StoredHide] = []
-  private var pendingHints: [RestoreHint]
+  private var pendingHints: [RestoreHint] = []
   private var liveHints: [RestoreHint] = []
   private var processStarts: [Int32: Double] = [:]
 
@@ -63,12 +65,9 @@ final class StateStore {
     if !isSameSession, !loaded.hidden.isEmpty {
       gridlockLog("state: \(loaded.hidden.count) hide record(s) from an earlier boot, ignored")
     }
-    launch = loaded
     launchHides = isSameSession ? loaded.hidden : []
-    pendingHints = loaded.hints
     file = loaded
     file.session = session
-    gatedOverrides = loaded.gatedLayoutOverrides
   }
 
   /// Adds edits to the archive. An entry already there wins: a crash during a release can leave a
@@ -95,13 +94,25 @@ final class StateStore {
     write()
   }
 
-  /// Saves the layout edits, the cells of the managed windows, and the visible workspaces.
+  /// Makes `key` the current display setup and returns its saved state. Its hints become the
+  /// pending hints, so windows go back to the cells they had in this setup.
+  func useSetup(_ key: String) -> SetupState {
+    setupKey = key
+    let setup = file.setup(key)
+    pendingHints = setup.hints
+    liveHints = []
+    gatedOverrides = setup.gatedLayoutOverrides
+    return setup
+  }
+
+  /// Saves the layout edits, the cells of the managed windows, and the visible workspaces of the
+  /// current setup.
   ///
   /// The hint of a window that left because its app quit moves to the pending hints, so the window
   /// returns to its cell when the app opens it again.
   func save(overrides: [String: StoredLayout], windows: [ManagedWindow], active: [String]) {
-    file.layoutOverrides = overrides
-    file.activeWorkspaces = active
+    file.setups[setupKey, default: SetupState()].layoutOverrides = overrides
+    file.setups[setupKey, default: SetupState()].activeWorkspaces = active
     let next = windows.compactMap { window -> RestoreHint? in
       guard let start = processStart(of: window.pid) else {
         return nil
@@ -122,15 +133,20 @@ final class StateStore {
 
   /// The cell for a window that appears, from the hints of earlier runs. A matched hint is used up.
   func takeHint(for snapshot: WindowSnapshot, order: Int) -> RestoreTarget? {
+    takeHint(id: snapshot.info.id, pid: snapshot.pid, info: snapshot.info, order: order)
+  }
+
+  /// The cell for a managed window, from the hints of the current setup. A matched hint is used up.
+  func takeHint(id: WindowID, pid: Int32, info: WindowInfo, order: Int) -> RestoreTarget? {
     let identity = WindowIdentity(
-      id: snapshot.info.id, pid: snapshot.pid, processStart: processStart(of: snapshot.pid),
-      bundleID: snapshot.info.bundleID, title: snapshot.info.title, order: order)
+      id: id, pid: pid, processStart: processStart(of: pid), bundleID: info.bundleID, title: info.title,
+      order: order)
     guard let index = matchHint(identity, in: pendingHints, isSameSession: isSameSession) else {
       return nil
     }
     let hint = pendingHints.remove(at: index)
     gridlockLog(
-      "state: restore hint puts \(hint.bundleID) window \(snapshot.info.id) in \(hint.cell.workspace)/\(hint.cell.cell)"
+      "state: restore hint puts \(hint.bundleID) window \(id) in \(hint.cell.workspace)/\(hint.cell.cell)"
     )
     return RestoreTarget(cell: hint.cell, center: hint.center)
   }
@@ -147,12 +163,17 @@ final class StateStore {
   private func write() {
     var next = file
     next.hidden = leftovers + current
-    next.gatedLayoutOverrides = gatedOverrides
-    next.hints = liveHints + pendingHints.suffix(Self.maxPendingHints)
-    guard next != file || !FileManager.default.fileExists(atPath: url.path) else {
-      return
+    // Hide records come before the engine starts, when no setup is current yet.
+    if !setupKey.isEmpty {
+      next.setups[setupKey, default: SetupState()].hints =
+        liveHints + pendingHints.suffix(Self.maxPendingHints)
+      next.setups[setupKey, default: SetupState()].gatedLayoutOverrides = gatedOverrides
     }
     file = next
+    guard next != written else {
+      return
+    }
+    written = next
     do {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
