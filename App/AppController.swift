@@ -21,7 +21,8 @@ final class AppController: NSObject {
   private static let quitTimeout = Duration.seconds(3)
   private static let emptyCellDelay = Duration.seconds(8)
   /// The wait after the last display change before Gridlock loads the layouts of the new setup.
-  /// macOS sends several changes in a row when a display comes or goes.
+  /// macOS sends several changes in a row when a display comes or goes, and moves the windows of a
+  /// removed display a moment after the notification, with no move event.
   private static let displaySettleDelay = Duration.seconds(2)
 
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -546,7 +547,7 @@ final class AppController: NSObject {
 
   /// Remaps workspaces at once: a new display gets new workspaces, and the workspaces of a removed
   /// display move to the primary display. When the changes stop, `switchSetup` loads the layouts
-  /// of the new setup.
+  /// of the new setup and every window goes to its cell or parking frame again.
   @objc private func screensChanged() {
     guard let engine, engine.isManaging else {
       return
@@ -591,8 +592,9 @@ final class AppController: NSObject {
   }
 
   /// Loads the layouts of the connected display setup, and moves each window to the cell it had
-  /// the last time this setup was connected. Other windows go to the closest cell. During an
-  /// edition transition, the switch waits for the next settle period.
+  /// the last time this setup was connected. Other windows go to the closest cell. Then every
+  /// window is written again, because macOS moves the windows of a removed display with no move
+  /// event. During an edition transition, the switch waits for the next settle period.
   private func switchSetup() {
     guard let engine, engine.isManaging else {
       return
@@ -611,6 +613,7 @@ final class AppController: NSObject {
     engine.send(
       .reconfigure(
         applied.settings, workspaces: plan.workspaces, rules: applied.rules, placements: placements))
+    replaceAllWindows()
   }
 
   /// The saved cells of the managed windows in the current setup. Cost: O(n²) in the window count,
