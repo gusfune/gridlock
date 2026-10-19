@@ -288,7 +288,8 @@ private struct Fixture {
   private func open() {
     let process = Process()
     process.executableURL = URL(filePath: "/usr/bin/open")
-    process.arguments = [appURL.path]
+    // The workspace checks need Pro, whatever the Debug edition toggle says.
+    process.arguments = ["--env", "GRIDLOCK_EDITION=pro", appURL.path]
     try? process.run()
     process.waitUntilExit()
   }

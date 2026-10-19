@@ -14,6 +14,9 @@ public protocol WindowBackend: AnyObject {
     _ frame: CGRect, of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
   /// Reads the current frame, or `nil` when the window is gone.
   func readFrame(of window: WindowID, completion: @escaping @MainActor @Sendable (FrameReport?) -> Void)
+  /// Puts a hidden window back at `record.restore`, unminimized. Reports `true` only when every write
+  /// succeeded and the window reads back at its restore position, away from the parking frame.
+  func restore(_ record: HideRecord, completion: @escaping @MainActor @Sendable (Bool) -> Void)
   /// Minimizes or unminimizes the window. Calls for one window run in order with `setFrame`.
   func setMinimized(_ isMinimized: Bool, of window: WindowID)
   /// Brings the window to the front of its app.

@@ -157,10 +157,13 @@ struct WorkspacePlanTests {
   @Test("generated workspaces are numbered across displays")
   func generated() throws {
     let config = try parseConfig("workspaces-per-display = 2")
-    let plan = planWorkspaces(config, displays: [main, left], overrides: [:])
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:], edition: .pro)
     #expect(plan.workspaces.map(\.name) == ["1", "2", "3", "4"])
     #expect(plan.workspaces.map(\.display) == ["M", "M", "L", "L"])
-    #expect(addedWorkspaces(config, displays: [left], startingAt: 5).map(\.name) == ["5", "6"])
+    #expect(
+      addedWorkspaces(config, displays: [left], startingAt: 5, edition: .pro).workspaces.map(\.name) == [
+        "5", "6",
+      ])
   }
 
   @Test("configured workspaces go to their display position, else to the main display")
@@ -168,9 +171,9 @@ struct WorkspacePlanTests {
     let config = try parseConfig(
       "[[workspace]]\nname = \"a\"\ndisplay = 1\n[[workspace]]\nname = \"b\"\n[[workspace]]\nname = \"c\"\ndisplay = 3"
     )
-    let plan = planWorkspaces(config, displays: [main, left], overrides: [:])
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:], edition: .pro)
     #expect(plan.workspaces.map(\.display) == ["L", "M", "M"])
-    #expect(addedWorkspaces(config, displays: [left], startingAt: 4).isEmpty)
+    #expect(addedWorkspaces(config, displays: [left], startingAt: 4, edition: .pro).workspaces.isEmpty)
   }
 
   @Test("a saved edit wins while its base matches, and is dropped when the TOML layout changed")
@@ -179,7 +182,7 @@ struct WorkspacePlanTests {
     let split = "h(0.6, h(0.5, cell:main, cell:main-2), cell:side)"
     let current = StoredLayout(base: config.layout.dsl, layout: split)
     let stale = StoredLayout(base: "h(0.5, cell:main, cell:side)", layout: split)
-    let plan = planWorkspaces(config, displays: [main], overrides: ["1": current, "2": stale])
+    let plan = planWorkspaces(config, displays: [main], overrides: ["1": current, "2": stale], edition: .pro)
     #expect(plan.workspaces[0].layout == (try parseLayout(split)))
     #expect(plan.workspaces[1].layout == config.layout)
     #expect(plan.droppedOverrides == ["2"])
@@ -190,7 +193,8 @@ struct WorkspacePlanTests {
     let config = try parseConfig("")
     var state = State(
       settings: config.settings, displays: [main],
-      workspaces: planWorkspaces(config, displays: [main], overrides: [:]).workspaces, rules: [])
+      workspaces: planWorkspaces(config, displays: [main], overrides: [:], edition: .pro).workspaces,
+      rules: [])
     #expect(layoutOverrides(of: state, config: config).isEmpty)
     state = reduce(state, .split(.vertical)).0
     let overrides = layoutOverrides(of: state, config: config)
@@ -205,15 +209,74 @@ struct WorkspacePlanTests {
     let state = reduce(
       State(
         settings: config.settings, displays: [main],
-        workspaces: planWorkspaces(config, displays: [main], overrides: [:]).workspaces, rules: []),
+        workspaces: planWorkspaces(config, displays: [main], overrides: [:], edition: .pro).workspaces,
+        rules: []),
       .toggleTabs
     ).0
     let overrides = layoutOverrides(of: state, config: config)
     #expect(overrides["1"]?.tabs == ["main"])
     #expect(overrides["1"]?.layout == config.layout.dsl)
-    let plan = planWorkspaces(config, displays: [main], overrides: overrides)
+    let plan = planWorkspaces(config, displays: [main], overrides: overrides, edition: .pro)
     #expect(plan.workspaces[0].tabbedCells == ["main"])
     #expect(plan.workspaces[1].tabbedCells.isEmpty)
+  }
+}
+
+@Suite("Edition gating")
+struct EditionPlanTests {
+  let left = Display(id: "L", frame: CGRect(x: -100, y: 0, width: 100, height: 100))
+  let main = Display(id: "M", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+
+  @Test("free plans one workspace on the main display")
+  func freeGenerated() throws {
+    let config = try parseConfig("workspaces-per-display = 3")
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:], edition: .free)
+    #expect(plan.workspaces.map(\.name) == ["1"])
+    #expect(plan.workspaces.map(\.display) == ["M"])
+    #expect(addedWorkspaces(config, displays: [left], startingAt: 2, edition: .free).workspaces.isEmpty)
+  }
+
+  @Test("free keeps the first workspace table and puts it on the main display")
+  func freeTables() throws {
+    let config = try parseConfig("[[workspace]]\nname = \"a\"\ndisplay = 2\n[[workspace]]\nname = \"b\"")
+    let plan = planWorkspaces(config, displays: [main, left], overrides: [:], edition: .free)
+    #expect(plan.workspaces.map(\.name) == ["a"])
+    #expect(plan.workspaces.map(\.display) == ["M"])
+  }
+
+  @Test("free follows a new main display")
+  func freeNewMain() throws {
+    let config = try parseConfig("")
+    let plan = planWorkspaces(config, displays: [left, main], overrides: [:], edition: .free)
+    #expect(plan.workspaces.map(\.display) == ["L"])
+  }
+
+  @Test("partition keeps the planned names live and archives the rest")
+  func partition() throws {
+    let edit = StoredLayout(base: "cell:a", layout: "h(cell:a, cell:b)")
+    let (live, archived) = partitionOverrides(["1": edit, "2": edit, "5": edit], keeping: ["1"])
+    #expect(Array(live.keys) == ["1"])
+    #expect(Set(archived.keys) == ["2", "5"])
+  }
+
+  @Test("only planned workspaces consume archived edits")
+  func consumed() throws {
+    let config = try parseConfig("workspaces-per-display = 2")
+    let edit = StoredLayout(base: config.layout.dsl, layout: "h(0.5, cell:main, cell:side)")
+    let stale = StoredLayout(base: "cell:x", layout: "cell:y")
+    let plan = planWorkspaces(
+      config, displays: [main], overrides: ["2": edit, "1": stale, "4": edit], edition: .pro)
+    #expect(plan.consumedOverrides == ["1", "2"])
+    let added = addedWorkspaces(
+      config, displays: [left], startingAt: 3, overrides: ["4": edit], edition: .pro)
+    #expect(added.consumedOverrides == ["4"])
+    #expect(added.workspaces[1].layout == (try parseLayout(edit.layout)))
+  }
+
+  @Test("a state file without the archive still decodes")
+  func oldStateFile() throws {
+    let file = try JSONDecoder().decode(StateFile.self, from: Data(#"{"session": 1}"#.utf8))
+    #expect(file.gatedLayoutOverrides.isEmpty)
   }
 }
 

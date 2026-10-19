@@ -74,14 +74,15 @@ struct BlueprintConfigTests {
     let state = reduce(
       State(
         settings: config.settings, displays: [main],
-        workspaces: planWorkspaces(config, displays: [main], overrides: [:]).workspaces, rules: []),
+        workspaces: planWorkspaces(config, displays: [main], overrides: [:], edition: .pro).workspaces,
+        rules: []),
       .applyLayout(workspace: "1", layout: focus.layout, slots: focus.slots, placements: [:])
     ).0
     let overrides = layoutOverrides(of: state, config: config)
     #expect(overrides["1"]?.slots == focus.slots)
     let data = try JSONEncoder().encode(overrides)
     let decoded = try JSONDecoder().decode([String: StoredLayout].self, from: data)
-    let plan = planWorkspaces(config, displays: [main], overrides: decoded)
+    let plan = planWorkspaces(config, displays: [main], overrides: decoded, edition: .pro)
     #expect(plan.workspaces[0].layout == focus.layout)
     #expect(plan.workspaces[0].slots == focus.slots)
   }

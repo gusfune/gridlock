@@ -390,7 +390,9 @@ final class HeaderOverlay {
     panel.backgroundColor = .clear
     panel.isOpaque = false
     panel.hasShadow = false
-    panel.collectionBehavior = [.managed, .fullScreenNone]
+    // `.transient` keeps Mission Control from showing the panel as a blank window of its own.
+    // `.ignoresCycle` keeps it out of the Cmd-` window cycle.
+    panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone]
     return panel
   }
 
