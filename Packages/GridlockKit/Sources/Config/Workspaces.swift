@@ -48,13 +48,14 @@ public struct WorkspacePlan: Sendable, Equatable {
 ///
 /// - Parameters:
 ///   - config: A valid config.
-///   - displays: The connected displays, main display first.
+///   - displays: The connected displays, main display first. Names follow `setupOrder`.
 ///   - overrides: Saved layout edits by workspace name.
 ///   - edition: The product edition.
 /// - Returns: The workspaces, and the names of workspaces whose edit was dropped or used.
 public func planWorkspaces(
-  _ config: Config, displays: [Display], overrides: [String: StoredLayout], edition: Edition
+  _ config: Config, displays connected: [Display], overrides: [String: StoredLayout], edition: Edition
 ) -> WorkspacePlan {
+  let displays = setupOrder(connected)
   guard let main = displays.first else {
     return WorkspacePlan(workspaces: [], droppedOverrides: [])
   }
@@ -127,6 +128,21 @@ private func applying(
     return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs, slots: slots)
   }
   return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped, consumedOverrides: consumed)
+}
+
+/// The connected displays in setup order: the main display first, then the others by ID. Workspace
+/// names follow this order, so in one setup each name stays on the same display.
+public func setupOrder(_ displays: [Display]) -> [Display] {
+  guard let main = displays.first else {
+    return []
+  }
+  return [main] + displays.dropFirst().sorted { $0.id < $1.id }
+}
+
+/// The key of a display setup in `state.json`: the display IDs in `setupOrder`. Laptop only,
+/// monitor only, and laptop with monitor are three setups, each with its own saved layouts.
+public func setupKey(_ displays: [Display]) -> String {
+  setupOrder(displays).map(\.id).joined(separator: "+")
 }
 
 private func generatedNames(_ config: Config, displays: [Display], startingAt first: Int)

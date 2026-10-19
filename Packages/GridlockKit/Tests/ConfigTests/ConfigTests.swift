@@ -275,8 +275,16 @@ struct EditionPlanTests {
 
   @Test("a state file without the archive still decodes")
   func oldStateFile() throws {
-    let file = try JSONDecoder().decode(StateFile.self, from: Data(#"{"session": 1}"#.utf8))
-    #expect(file.gatedLayoutOverrides.isEmpty)
+    var file = try JSONDecoder().decode(StateFile.self, from: Data(#"{"session": 1}"#.utf8))
+    #expect(file.setup("main").gatedLayoutOverrides.isEmpty)
+  }
+
+  @Test("a top-level archive from before per-setup state goes to the first setup")
+  func legacyArchive() throws {
+    let data = Data(#"{"session": 1, "gatedLayoutOverrides": {"2": {"base": "a", "layout": "b"}}}"#.utf8)
+    var file = try JSONDecoder().decode(StateFile.self, from: data)
+    #expect(file.setup("main").gatedLayoutOverrides == ["2": StoredLayout(base: "a", layout: "b")])
+    #expect(file.setup("other").gatedLayoutOverrides.isEmpty)
   }
 }
 
@@ -339,10 +347,35 @@ struct RestoreHintTests {
     let file = try JSONDecoder().decode(StateFile.self, from: data)
     #expect(file == StateFile(session: 12.5))
     var full = StateFile(session: 1)
-    full.hints = [hint(1, title: "A", order: 0)]
-    full.layoutOverrides = ["1": StoredLayout(base: "a", layout: "b")]
-    full.activeWorkspaces = ["2", "1"]
+    full.setups["A+B"] = SetupState(
+      layoutOverrides: ["1": StoredLayout(base: "a", layout: "b")], hints: [hint(1, title: "A", order: 0)],
+      activeWorkspaces: ["2", "1"])
     #expect(try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(full)) == full)
+  }
+
+  @Test("a file from before per-setup state gives its layouts to the first setup asked for")
+  func legacySetup() throws {
+    let data = Data(
+      #"{"session": 1, "layoutOverrides": {"1": {"base": "a", "layout": "b"}}, "activeWorkspaces": ["1"]}"#
+        .utf8)
+    var file = try JSONDecoder().decode(StateFile.self, from: data)
+    let first = file.setup("laptop")
+    #expect(first.layoutOverrides == ["1": StoredLayout(base: "a", layout: "b")])
+    #expect(first.activeWorkspaces == ["1"])
+    #expect(file.setup("monitor") == SetupState())
+    let saved = try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(file))
+    #expect(saved.setups["laptop"] == first && saved.legacy == nil)
+  }
+
+  @Test("the setup key starts with the main display and sorts the others")
+  func setupKeys() {
+    let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+    let displays = [
+      Display(id: "M", frame: frame), Display(id: "Z", frame: frame), Display(id: "B", frame: frame),
+    ]
+    #expect(setupKey(displays) == "M+B+Z")
+    #expect(setupKey(Array(displays.prefix(1))) == "M")
+    #expect(setupOrder(displays).map(\.id) == ["M", "B", "Z"])
   }
 }
 

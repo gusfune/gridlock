@@ -70,8 +70,9 @@ public enum Event: Sendable, Hashable {
   /// The config changed (hot reload). `workspaces` replace the current ones and come with empty
   /// cells. Windows keep their cell when the workspace and cell still exist. Otherwise they move as
   /// tabs to the cell closest to where their cell was, in the same workspace, or in the first
-  /// workspace of the same display.
-  case reconfigure(FrameSettings, workspaces: [Workspace], rules: [Rule])
+  /// workspace of the same display. A window in `placements` goes to that cell when it exists.
+  case reconfigure(
+    FrameSettings, workspaces: [Workspace], rules: [Rule], placements: [WindowID: CellRef] = [:])
   /// Replaces the layout of a workspace, such as with a blueprint. Each window goes to its cell in
   /// `placements`. A window with no valid entry goes to the cell closest to where it was. `slots`
   /// replace the workspace slots. Tabs settings and the expansion reset, and the first cell gets
@@ -171,8 +172,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     next.displaysChanged(displays, added: added)
   case .toggleFloat:
     raises = next.toggleFloat()
-  case .reconfigure(let settings, let workspaces, let rules):
-    next.reconfigure(settings, workspaces: workspaces, rules: rules)
+  case .reconfigure(let settings, let workspaces, let rules, let placements):
+    next.reconfigure(settings, workspaces: workspaces, rules: rules, placements: placements)
   case .applyLayout(let workspace, let layout, let slots, let placements):
     raises = next.applyLayout(workspace, layout: layout, slots: slots, placements: placements)
   }
@@ -551,7 +552,7 @@ extension State {
 
   /// Gridlock never drops a window: each one lands in a cell of the new workspaces.
   fileprivate mutating func reconfigure(
-    _ settings: FrameSettings, workspaces fresh: [Workspace], rules: [Rule]
+    _ settings: FrameSettings, workspaces fresh: [Workspace], rules: [Rule], placements: [WindowID: CellRef]
   ) {
     guard let first = fresh.first, !first.layout.cellIDs.isEmpty else {
       return
@@ -589,6 +590,13 @@ extension State {
         }
         update(kept ?? closest ?? CellRef(workspace: name, cell: layout.cellIDs[0])) { $0.merge(contents) }
       }
+    }
+    for (window, target) in placements.sorted(by: { $0.key < $1.key }) {
+      guard let source = cell(of: window), source != target, existing(target) != nil else {
+        continue
+      }
+      update(source) { $0.remove(window) }
+      update(target) { $0.append(window) }
     }
     chooseActiveWorkspaces(primary: orderedDisplays.first?.id)
     if let previousFocus, isActive(previousFocus.workspace) {

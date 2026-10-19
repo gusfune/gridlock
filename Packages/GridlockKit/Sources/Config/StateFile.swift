@@ -46,11 +46,9 @@ public struct RestoreHint: Codable, Sendable, Equatable {
   }
 }
 
-/// The content of `~/Library/Application Support/Gridlock/state.json`.
-public struct StateFile: Codable, Sendable, Equatable {
-  /// `kern.boottime`. Window IDs and pids from another boot mean nothing.
-  public var session: Double
-  public var hidden: [StoredHide] = []
+/// What Gridlock saves for one display setup (`setupKey`): layout edits, window cells, and the
+/// visible workspaces. Workspace names in a setup always map to the same displays.
+public struct SetupState: Codable, Sendable, Equatable {
   /// Layout edits by workspace name.
   public var layoutOverrides: [String: StoredLayout] = [:]
   public var hints: [RestoreHint] = []
@@ -59,21 +57,77 @@ public struct StateFile: Codable, Sendable, Equatable {
   /// Layout edits of workspaces that the Free edition does not plan. A Pro plan takes them back.
   public var gatedLayoutOverrides: [String: StoredLayout] = [:]
 
+  public init(
+    layoutOverrides: [String: StoredLayout] = [:], hints: [RestoreHint] = [], activeWorkspaces: [String] = [],
+    gatedLayoutOverrides: [String: StoredLayout] = [:]
+  ) {
+    self.layoutOverrides = layoutOverrides
+    self.hints = hints
+    self.activeWorkspaces = activeWorkspaces
+    self.gatedLayoutOverrides = gatedLayoutOverrides
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case layoutOverrides, hints, activeWorkspaces, gatedLayoutOverrides
+  }
+
+  /// Missing keys decode with their defaults, so a file from an older build stays readable.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      layoutOverrides: try container.decodeIfPresent([String: StoredLayout].self, forKey: .layoutOverrides)
+        ?? [:],
+      hints: try container.decodeIfPresent([RestoreHint].self, forKey: .hints) ?? [],
+      activeWorkspaces: try container.decodeIfPresent([String].self, forKey: .activeWorkspaces) ?? [],
+      gatedLayoutOverrides: try container.decodeIfPresent(
+        [String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:])
+  }
+}
+
+/// The content of `~/Library/Application Support/Gridlock/state.json`.
+public struct StateFile: Codable, Sendable, Equatable {
+  /// `kern.boottime`. Window IDs and pids from another boot mean nothing.
+  public var session: Double
+  public var hidden: [StoredHide] = []
+  /// The saved state of each display setup, by `setupKey`.
+  public var setups: [String: SetupState] = [:]
+  /// The single setup of a file from before per-setup state. Read once, never written.
+  public private(set) var legacy: SetupState?
+
   public init(session: Double) {
     self.session = session
   }
 
-  /// Keys added after M5 can be missing, so they decode with their defaults.
+  private enum CodingKeys: String, CodingKey {
+    case session, hidden, setups
+  }
+
+  /// Keys added after M5 can be missing, so they decode with their defaults. The setup keys at the
+  /// top level are the legacy setup.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     session = try container.decode(Double.self, forKey: .session)
     hidden = try container.decodeIfPresent([StoredHide].self, forKey: .hidden) ?? []
-    layoutOverrides =
-      try container.decodeIfPresent([String: StoredLayout].self, forKey: .layoutOverrides) ?? [:]
-    hints = try container.decodeIfPresent([RestoreHint].self, forKey: .hints) ?? []
-    activeWorkspaces = try container.decodeIfPresent([String].self, forKey: .activeWorkspaces) ?? []
-    gatedLayoutOverrides =
-      try container.decodeIfPresent([String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:]
+    setups = try container.decodeIfPresent([String: SetupState].self, forKey: .setups) ?? [:]
+    let legacy = try SetupState(from: decoder)
+    self.legacy = legacy == SetupState() ? nil : legacy
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(session, forKey: .session)
+    try container.encode(hidden, forKey: .hidden)
+    try container.encode(setups, forKey: .setups)
+  }
+
+  /// The saved state of `key`. A file from before per-setup state gives its one setup to the first
+  /// key asked for.
+  public mutating func setup(_ key: String) -> SetupState {
+    if setups[key] == nil, let legacy {
+      setups[key] = legacy
+      self.legacy = nil
+    }
+    return setups[key] ?? SetupState()
   }
 }
 
