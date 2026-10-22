@@ -42,11 +42,12 @@ private let configURL = FileManager.default.homeDirectoryForCurrentUser
 private let baseConfig = "layout = \"\(layoutSource)\"\n"
 private let halfLayout = "h(0.5, cell:main, cell:side)"
 
-/// Writes the fixture `gridlock.toml`. Gridlock polls the file once per second.
+/// Writes the fixture `gridlock.toml`. Gridlock polls the file once per second. The checks expect
+/// parked workspaces, so every fixture sets that mode.
 private func writeConfig(_ text: String) {
   try? FileManager.default.createDirectory(
     at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-  try? Data(text.utf8).write(to: configURL)
+  try? Data(("workspaces = \"parked\"\n" + text).utf8).write(to: configURL)
 }
 
 /// Puts back a file that the fixture replaced, or removes the fixture file when there was none.

@@ -1,8 +1,8 @@
 // AI-generated (Claude, Gridlock M0 spike): typed wrapper over AXUIElement.
 import ApplicationServices
 
-/// Private API: returns the window-server ID of an AX window element.
-/// This is the only private API Gridlock uses (see PLAN.md, "Window identity").
+/// Private API: returns the window-server ID of an AX window element (see PLAN.md, "Window
+/// identity"). PLAN.md "Private API" lists the other private calls.
 @_silgen_name("_AXUIElementGetWindow")
 private func axUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
 
