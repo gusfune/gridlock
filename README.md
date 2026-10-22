@@ -170,8 +170,8 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 
 | Command | Result |
 |---|---|
-| `make build` | Debug build in `.build/xcode` |
-| `make run` | Build and start the app |
+| `make build` | Debug build in `.build/xcode`, copied to `/Applications/Gridlock.app` |
+| `make run` | Build and start the copy in `/Applications` |
 | `make test` | Unit tests of `Packages/GridlockKit` |
 | `make integration` | End-to-end checks with TextEdit and Finder. Do not touch the mouse while they run. |
 | `make format` | swift-format |
