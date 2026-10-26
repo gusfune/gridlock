@@ -837,3 +837,13 @@ struct LicensedDisplayTests {
 }
 
 private let chrome = "com.google.Chrome"
+
+@Suite("Never-managed windows")
+struct NeverManagedTests {
+  @Test("Finder's copy window is never managed; other Finder windows follow the opt-in")
+  func finderProgress() {
+    #expect(isNeverManaged(bundleID: "com.apple.finder", identifier: "Progress"))
+    #expect(!isNeverManaged(bundleID: "com.apple.finder", identifier: ""))
+    #expect(!isNeverManaged(bundleID: "com.example.app", identifier: "Progress"))
+  }
+}

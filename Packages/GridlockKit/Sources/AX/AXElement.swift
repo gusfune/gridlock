@@ -38,6 +38,9 @@ public struct AXElement: @unchecked Sendable {
   /// The window title.
   public var title: String? { string(kAXTitleAttribute) }
 
+  /// The `AXIdentifier` value. Finder's copy window reports `Progress` in every UI language.
+  public var identifier: String? { string(kAXIdentifierAttribute) }
+
   /// The windows of an application element, front to back.
   public var windows: [AXElement] {
     guard let array = value(kAXWindowsAttribute) as? [AXUIElement] else {

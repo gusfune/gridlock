@@ -152,12 +152,12 @@ public final class WindowTracker: NSObject {
         }
         // Window IDs grow, so ID order is creation order, which restore hints match on.
         for read in windows.sorted(by: { $0.id < $1.id })
-        where !self.isFloatingLevel(read, bundleID: bundleID) {
+        where !self.isUnmanaged(read, bundleID: bundleID) {
           self.engine.windowAppeared(
             self.snapshot(read, pid: pid, bundleID: bundleID), isNearPosition: isNearPosition)
         }
         if let focused, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-          !self.isFloatingLevel(focused, bundleID: bundleID)
+          !self.isUnmanaged(focused, bundleID: bundleID)
         {
           self.engine.windowFocused(self.snapshot(focused, pid: pid, bundleID: bundleID))
         }
@@ -195,7 +195,7 @@ public final class WindowTracker: NSObject {
         }
         Task { @MainActor in
           try? await Task.sleep(for: Self.settleDelay)
-          guard !self.isFloatingLevel(read, bundleID: bundleID) else {
+          guard !self.isUnmanaged(read, bundleID: bundleID) else {
             return
           }
           self.engine.windowAppeared(self.snapshot(read, pid: pid, bundleID: bundleID))
@@ -220,7 +220,7 @@ public final class WindowTracker: NSObject {
     case .focusedWindowChanged:
       read(element, pid: pid) { [weak self] read in
         // Focus places an unknown window, so a picture-in-picture window must stop here too.
-        guard let self, !self.isFloatingLevel(read, bundleID: bundleID) else {
+        guard let self, !self.isUnmanaged(read, bundleID: bundleID) else {
           return
         }
         self.engine.windowFocused(self.snapshot(read, pid: pid, bundleID: bundleID))
@@ -261,22 +261,29 @@ public final class WindowTracker: NSObject {
       })
   }
 
-  /// Registers the element with the backend and builds the engine input.
-  /// A window above the normal layer (Chrome's picture-in-picture, for example) stays above every
-  /// cell, so it cannot share a cell as a tab. Gridlock leaves it alone.
-  private var loggedFloatingWindows: Set<WindowID> = []
+  /// Windows already logged as unmanaged. Each activation rescans the app, so the log names a
+  /// window only once.
+  private var loggedUnmanagedWindows: Set<WindowID> = []
 
-  private func isFloatingLevel(_ read: WindowRead, bundleID: String) -> Bool {
-    guard isAboveNormalLayer(read.id) else {
+  /// `true` for a window Gridlock leaves alone, even in a managed app: a system window such as
+  /// Finder's copy progress (`isNeverManaged`), or a window above the normal layer. Chrome's
+  /// picture-in-picture, for example, stays above every cell, so it cannot share a cell as a tab.
+  private func isUnmanaged(_ read: WindowRead, bundleID: String) -> Bool {
+    let reason: String
+    if isNeverManaged(bundleID: bundleID, identifier: read.identifier) {
+      reason = "is a system window (\(read.identifier))"
+    } else if isAboveNormalLayer(read.id) {
+      reason = "is above the normal layer"
+    } else {
       return false
     }
-    // Each activation rescans the app, so the log names a window only once.
-    if loggedFloatingWindows.insert(read.id).inserted {
-      log("tracker: \(bundleID) window \(read.id) is above the normal layer, not managed")
+    if loggedUnmanagedWindows.insert(read.id).inserted {
+      log("tracker: \(bundleID) window \(read.id) \(reason), not managed")
     }
     return true
   }
 
+  /// Registers the element with the backend and builds the engine input.
   private func snapshot(_ read: WindowRead, pid: Int32, bundleID: String) -> WindowSnapshot {
     backend.register(read.element, id: read.id, pid: pid)
     let info = WindowInfo(
@@ -286,6 +293,18 @@ public final class WindowTracker: NSObject {
   }
 }
 
+/// App windows that look like standard windows but are transient system UI, by bundle ID and
+/// `AXIdentifier`. Gridlock never manages them, even when the user opts the app in.
+private let neverManagedWindows: [String: Set<String>] = [
+  // The copy, move, and delete progress window. Its title is localized; the identifier is not.
+  "com.apple.finder": ["Progress"]
+]
+
+/// `true` when the window of `bundleID` with `identifier` is in `neverManagedWindows`.
+func isNeverManaged(bundleID: String, identifier: String) -> Bool {
+  neverManagedWindows[bundleID]?.contains(identifier) ?? false
+}
+
 /// The attributes of one window, read in one pass on the app executor.
 private struct WindowRead: Sendable {
   let element: AXElement
@@ -293,6 +312,7 @@ private struct WindowRead: Sendable {
   let role: String
   let subrole: String
   let title: String
+  let identifier: String
   let hasZoomButton: Bool
   let report: FrameReport
 
@@ -306,6 +326,7 @@ private struct WindowRead: Sendable {
     role = element.role ?? ""
     subrole = element.subrole ?? ""
     title = element.title ?? ""
+    identifier = element.identifier ?? ""
     hasZoomButton = element.hasZoomButton
     self.report = report
   }
