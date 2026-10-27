@@ -78,7 +78,6 @@ final class AppController: NSObject {
     loader.load()
     loader.onChange = { [weak self] isChanged in self?.configChanged(isChanged) }
     loader.watch()
-    sentinels.install()
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(
       self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
@@ -518,9 +517,23 @@ final class AppController: NSObject {
 
   // MARK: Notifications
 
+  /// Shows the workspace bound to the desktop each display shows now. The windows of that desktop
+  /// were off screen until now, so every app is scanned again once the switch settles.
   @objc private func spaceChanged() {
-    for (display, isSuspended) in sentinels.suspendedDisplays() {
-      engine?.setSuspended(display, isSuspended)
+    guard let engine, engine.isManaging else {
+      return
+    }
+    for (display, shown) in sentinels.update(state: engine.state) {
+      guard case .managed(let workspace, let isNew) = shown else {
+        engine.setSuspended(display, true)
+        continue
+      }
+      engine.send(.showDesktop(display, workspace: workspace, isNew: isNew))
+      engine.setSuspended(display, false)
+    }
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: WindowTracker.settleDelay)
+      self?.tracker?.rescanAll()
     }
   }
 
@@ -553,7 +566,7 @@ final class AppController: NSObject {
       return
     }
     defer {
-      sentinels.install()
+      sentinels.prune(keeping: Set(NSScreen.screens.map(displayID)))
       spaceChanged()
       scheduleSetupSwitch()
     }
@@ -694,8 +707,8 @@ final class AppController: NSObject {
   }
 
   /// One section per display, left to right: a title, the workspaces of the display with the apps
-  /// in them, and the split ratio of the visible workspace. A display that shows another macOS Space
-  /// is paused, and its section says so.
+  /// in them, and the split ratio of the visible workspace. A paused display (full-screen app, or no
+  /// free workspace for its desktop) says so.
   private func displaySections(_ engine: Engine) -> [NSMenuItem] {
     let state = engine.state
     let screens = Dictionary(
@@ -709,13 +722,14 @@ final class AppController: NSObject {
       }
       let isPaused = engine.suspendedDisplays.contains(display.id)
       if isPaused {
-        items.append(label("  Paused: another macOS Space is showing here"))
+        items.append(label("  Paused: a full-screen app, or no free workspace for this desktop"))
       }
       let visible = state.activeWorkspaces[display.id]
       for workspace in state.workspaces where workspace.display == display.id {
         let apps = appNames(in: workspace, engine: engine)
+        let desktop = state.offDesktop.contains(workspace.name) ? " (other desktop)" : ""
         let entry = item(
-          "Workspace \(workspace.name)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
+          "Workspace \(workspace.name)\(desktop)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
           #selector(activateWorkspace(_:)))
         entry.representedObject = workspace.name
         entry.state = workspace.name == visible ? .on : .off

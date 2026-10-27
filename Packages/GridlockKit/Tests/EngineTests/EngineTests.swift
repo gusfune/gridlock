@@ -847,3 +847,25 @@ struct NeverManagedTests {
     #expect(!isNeverManaged(bundleID: "com.example.app", identifier: "Progress"))
   }
 }
+
+@MainActor
+@Suite("macOS desktops")
+struct DesktopEngineTests {
+  @Test("windows on another desktop are not audited, and show workspace focuses one of them")
+  func offDesktop() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    engine.send(.showDesktop("main", workspace: "mail", isNew: true))
+    backend.flush()
+    let writes = backend.writes.count
+    backend.frames[1] = elsewhere
+    engine.audit()
+    backend.flush()
+    #expect(backend.writes.count == writes)
+
+    engine.send(.activateWorkspace("dev"))
+    #expect(backend.focused.last == 1)
+    #expect(engine.state.activeWorkspaces["main"] == "mail")
+  }
+}

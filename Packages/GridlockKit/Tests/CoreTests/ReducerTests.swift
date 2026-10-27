@@ -753,3 +753,71 @@ struct ReloadTests {
     #expect(try parseLayout(layout.dsl).dsl == layout.dsl)
   }
 }
+
+@Suite("macOS desktops")
+struct DesktopTests {
+  private let inboxHeader = CGRect(x: 8, y: 8, width: 984, height: 24)
+
+  @Test("a desktop switch shows the bound workspace and leaves the other one unparked")
+  func switchDesktop() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1))]).0
+    let (away, effects) = reduce(start, .showDesktop("main", workspace: "mail", isNew: true))
+    #expect(away.activeWorkspaces["main"] == "mail")
+    #expect(away.offDesktop == ["dev"])
+    #expect(away.focus == inbox)
+    #expect(effects == [.hideHeader(chat), .hideHeader(code), .showHeader(inbox, inboxHeader)])
+
+    let (back, returned) = reduce(away, .showDesktop("main", workspace: "dev", isNew: false))
+    #expect(back.offDesktop == ["mail"])
+    #expect(returned.contains(.setFrame(1, codeWindow)))
+    #expect(!returned.contains { if case .park = $0 { true } else { false } })
+  }
+
+  @Test("a workspace on another desktop takes no new window, no send, and no activation")
+  func offDesktopTargets() throws {
+    let start = run(
+      try makeState(),
+      [.windowAppeared(window(1)), .showDesktop("main", workspace: "mail", isNew: true)]
+    ).0
+    let hint = RestoreTarget(cell: code, center: nil)
+    let (hinted, _) = reduce(start, .windowAppeared(window(2), restoreHint: hint))
+    #expect(hinted.cell(of: 2) == inbox)
+    let (ruled, _) = reduce(start, .windowAppeared(window(3, app: "com.tinyspeck.slackmacgap")))
+    #expect(ruled.cell(of: 3) == inbox)
+    #expect(reduce(hinted, .moveToWorkspace("dev")).1.isEmpty)
+    #expect(reduce(start, .activateWorkspace("dev")).1.isEmpty)
+    let (focused, _) = reduce(start, .windowFocused(1))
+    #expect(focused.activeWorkspaces["main"] == "mail")
+    #expect(start.desktopWindow(of: "dev") == 1)
+    #expect(start.desktopWindow(of: "mail") == nil)
+  }
+
+  @Test("a new desktop gets an empty hidden workspace only")
+  func freeWorkspace() throws {
+    let start = try makeState()
+    #expect(start.freeWorkspace(on: "main") == "mail")
+    let parked = run(start, [.windowAppeared(window(2, app: "com.apple.mail"))]).0
+    #expect(parked.freeWorkspace(on: "main") == nil)
+  }
+
+  @Test("the first restored window on a fresh desktop brings back its empty workspace")
+  func claimFreshDesktop() throws {
+    let state = State(
+      settings: FrameSettings(gap: 8, headerHeight: 24),
+      displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
+      workspaces: try ["1", "2", "3"].map {
+        Workspace(name: $0, display: "main", layout: try parseLayout("cell:main"))
+      },
+      rules: [])
+    let fresh = reduce(state, .showDesktop("main", workspace: "2", isNew: true)).0
+    let hint = RestoreTarget(cell: CellRef(workspace: "3", cell: "main"), center: nil)
+    let (claimed, _) = reduce(fresh, .windowAppeared(window(1), restoreHint: hint))
+    #expect(claimed.activeWorkspaces["main"] == "3")
+    #expect(claimed.offDesktop == ["1"])
+    #expect(claimed.freshDesktops.isEmpty)
+    // Once a window is there, the desktop keeps its workspace.
+    let second = RestoreTarget(cell: CellRef(workspace: "2", cell: "main"), center: nil)
+    #expect(
+      reduce(claimed, .windowAppeared(window(2), restoreHint: second)).0.activeWorkspaces["main"] == "3")
+  }
+}

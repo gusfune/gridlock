@@ -154,6 +154,11 @@ public struct Workspace: Sendable, Hashable {
     let ids = Set(layout.cellIDs)
     self.slots = slots.filter { ids.contains($0.key) && !$0.value.isEmpty }
   }
+
+  /// `true` when no cell holds a window.
+  public var isEmpty: Bool {
+    cells.values.allSatisfy { $0.windows.isEmpty }
+  }
 }
 
 /// A window as the AX layer reports it.
@@ -207,6 +212,13 @@ public struct State: Sendable {
   public internal(set) var floating: Set<WindowID> = []
   /// The window the OS focused last, managed or floating.
   public internal(set) var focusedWindow: WindowID?
+  /// Workspaces on a macOS desktop (native Space) that is not on screen. macOS hides their windows,
+  /// so Gridlock neither places nor parks them, and they show no headers.
+  public internal(set) var offDesktop: Set<String> = []
+  /// Displays that show a desktop seen for the first time, before a window lands there. The first
+  /// window with a target in an empty hidden workspace of that display makes the desktop show it,
+  /// so a restored window brings back the workspace it had on that desktop.
+  var freshDesktops: Set<DisplayID> = []
 
   /// Activates the first workspace of each display and focuses the first cell of the first one.
   public init(settings: FrameSettings, displays: [Display], workspaces: [Workspace], rules: [Rule]) {
@@ -239,6 +251,27 @@ public struct State: Sendable {
 
   func isActive(_ workspace: String) -> Bool {
     activeWorkspaces.values.contains(workspace)
+  }
+
+  /// A workspace of `display` for a desktop seen the first time: the first empty one that is neither
+  /// visible nor on another desktop. A hidden workspace with windows parks them on the desktop it
+  /// left, so it is not free. `nil` when none is free.
+  public func freeWorkspace(on display: DisplayID) -> String? {
+    workspaces.first {
+      $0.display == display && $0.isEmpty && !isActive($0.name) && !offDesktop.contains($0.name)
+    }?.name
+  }
+
+  /// The window to focus so that macOS shows the desktop of `name`: the active tab of its entry
+  /// cell, else any of its windows. `nil` when the workspace is not on another desktop.
+  public func desktopWindow(of name: String) -> WindowID? {
+    guard let name = resolveWorkspace(name), offDesktop.contains(name), let index = workspaceIndex(name)
+    else {
+      return nil
+    }
+    let entry = entryCell(of: name).flatMap(contents)?.active
+    return entry
+      ?? workspaces[index].layout.cellIDs.lazy.compactMap { self.workspaces[index].cells[$0]?.active }.first
   }
 
   /// The cell a workspace focuses on activation: the last focused cell, else the first cell.

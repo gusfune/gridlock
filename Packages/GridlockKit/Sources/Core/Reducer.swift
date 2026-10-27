@@ -65,6 +65,10 @@ public enum Event: Sendable, Hashable {
   /// Workspaces of a disconnected display move to the primary display (the first in the list) and
   /// return home when it reconnects.
   case displaysChanged([Display], added: [Workspace])
+  /// The display shows a macOS desktop (native Space) bound to `workspace`. The workspace it showed
+  /// before stays on the desktop it left: macOS hides its windows, so it does not park. `isNew` marks
+  /// a desktop seen for the first time (see `State.freshDesktops`).
+  case showDesktop(DisplayID, workspace: String, isNew: Bool)
   /// Floats the focused window, or puts a floating focused window back as a tab of the focused cell.
   case toggleFloat
   /// The config changed (hot reload). `workspaces` replace the current ones and come with empty
@@ -170,6 +174,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     raises = next.moveToDisplay(offset)
   case .displaysChanged(let displays, let added):
     next.displaysChanged(displays, added: added)
+  case .showDesktop(let display, let workspace, let isNew):
+    next.showDesktop(display, workspace: workspace, isNew: isNew)
   case .toggleFloat:
     raises = next.toggleFloat()
   case .reconfigure(let settings, let workspaces, let rules, let placements):
@@ -200,8 +206,10 @@ extension State {
     }
     let rule = matchRule(rules, bundleID: info.bundleID, title: info.title)
     // A hint whose cell is gone goes to the closest cell where that cell was.
+    // A window opens on the desktop on screen, so a hint for another desktop does not apply.
     let hinted = restoreHint.flatMap { hint in
-      existing(hint.cell) ?? hint.center.flatMap { closestCell(in: hint.cell.workspace, to: $0) }
+      offDesktop.contains(hint.cell.workspace)
+        ? nil : existing(hint.cell) ?? hint.center.flatMap { closestCell(in: hint.cell.workspace, to: $0) }
     }
     if hinted == nil, rule == .float {
       return []
@@ -210,6 +218,12 @@ extension State {
     let fallback = explicit == nil ? focus.map { cellForNewWindow($0) } : nil
     guard let target = explicit ?? fallback else {
       return []
+    }
+    if explicit != nil {
+      claimFreshDesktop(for: target.workspace)
+    }
+    if let index = workspaceIndex(target.workspace) {
+      freshDesktops.remove(workspaces[index].display)
     }
     update(target) { $0.append(info.id) }
     if focus == nil || (explicit == nil && target != focus) {
@@ -239,9 +253,12 @@ extension State {
 
   /// The OS already raised the window, so this returns no raises. A window of a hidden workspace
   /// (focused with cmd-tab, for example) shows its workspace.
+  /// A window on another desktop changes nothing more: the desktop switch that follows does.
   fileprivate mutating func focusWindow(_ window: WindowID) {
     focusedWindow = window
-    guard let ref = cell(of: window), let index = workspaceIndex(ref.workspace) else {
+    guard let ref = cell(of: window), let index = workspaceIndex(ref.workspace),
+      !offDesktop.contains(ref.workspace)
+    else {
       return
     }
     update(ref) { $0.activate(window) }
@@ -468,7 +485,7 @@ extension State {
   /// Raises the active window of every cell of the workspace, the entry cell last.
   fileprivate mutating func activateWorkspace(_ name: String) -> [WindowID] {
     guard let name = resolveWorkspace(name), let index = workspaceIndex(name),
-      displays[workspaces[index].display] != nil,
+      displays[workspaces[index].display] != nil, !offDesktop.contains(name),
       let entry = entryCell(of: name)
     else {
       return []
@@ -479,9 +496,11 @@ extension State {
     return (others + [entry.cell]).compactMap { workspaces[index].cells[$0]?.active }
   }
 
-  /// The tab that takes the place of the sent window comes to the front.
+  /// The tab that takes the place of the sent window comes to the front. A window cannot go to a
+  /// workspace on another desktop, because Gridlock cannot move it there.
   fileprivate mutating func moveToWorkspace(_ name: String) -> [WindowID] {
     guard let name = resolveWorkspace(name), let source = focus, source.workspace != name,
+      !offDesktop.contains(name),
       let window = contents(of: source)?.active,
       let target = entryCell(of: name)
     else {
@@ -519,8 +538,14 @@ extension State {
     workspaces += added.filter { !known.contains($0.name) }
     for index in workspaces.indices {
       let home = workspaces[index].home
-      workspaces[index].display = displays[home] == nil ? primary.id : home
+      let display = displays[home] == nil ? primary.id : home
+      // The desktops of a display stay with that display, so a moved workspace parks again.
+      if display != workspaces[index].display {
+        offDesktop.remove(workspaces[index].name)
+      }
+      workspaces[index].display = display
     }
+    freshDesktops = freshDesktops.filter { displays[$0] != nil }
     chooseActiveWorkspaces(primary: primary.id)
   }
 
@@ -604,6 +629,48 @@ extension State {
     }
   }
 
+  fileprivate mutating func showDesktop(_ display: DisplayID, workspace name: String, isNew: Bool) {
+    guard displays[display] != nil, let index = workspaceIndex(name), workspaces[index].display == display
+    else {
+      return
+    }
+    if isNew {
+      freshDesktops.insert(display)
+    } else {
+      freshDesktops.remove(display)
+    }
+    let previous = activeWorkspaces[display]
+    offDesktop.remove(name)
+    guard previous != name else {
+      return
+    }
+    if let previous {
+      offDesktop.insert(previous)
+    }
+    activeWorkspaces[display] = name
+    if focus.map({ $0.workspace == previous || !isActive($0.workspace) }) ?? true {
+      focus = entryCell(of: name)
+    }
+  }
+
+  /// A fresh desktop that still shows an empty workspace switches to `name`, when `name` is an empty
+  /// hidden workspace of the same display. The first restored window so brings back its workspace.
+  private mutating func claimFreshDesktop(for name: String) {
+    guard let index = workspaceIndex(name), !isActive(name), workspaces[index].isEmpty else {
+      return
+    }
+    let display = workspaces[index].display
+    guard freshDesktops.contains(display), let current = activeWorkspaces[display],
+      let currentIndex = workspaceIndex(current), workspaces[currentIndex].isEmpty
+    else {
+      return
+    }
+    activeWorkspaces[display] = name
+    if focus?.workspace == current {
+      focus = entryCell(of: name)
+    }
+  }
+
   /// Windows keep their tab order within each old cell. Gridlock never drops a window.
   fileprivate mutating func applyLayout(
     _ name: String, layout: Layout, slots: [CellID: [String]], placements: [WindowID: CellID]
@@ -646,9 +713,11 @@ extension State {
     for display in displays.keys {
       let candidates = workspaces.filter { $0.display == display }
       let kept = previous[display].flatMap { name in candidates.first { $0.name == name } }
-      let chosen = kept ?? candidates.first { $0.home == display } ?? candidates.first
+      let open = candidates.filter { !offDesktop.contains($0.name) }
+      let chosen = kept ?? open.first { $0.home == display } ?? open.first ?? candidates.first
       activeWorkspaces[display] = chosen?.name
     }
+    offDesktop = offDesktop.filter { workspaceIndex($0) != nil && !isActive($0) }
     if focus.map({ !isActive($0.workspace) || contents(of: $0) == nil }) ?? true {
       focus = primary.flatMap { activeWorkspaces[$0] }.flatMap(entryCell)
     }
@@ -705,7 +774,9 @@ extension State {
   /// The first cell whose blueprint slot lists `bundleID`: the focused workspace first, then the
   /// others in order, each in layout order.
   private func slotCell(for bundleID: String) -> CellRef? {
-    let names = (focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)
+    let names = ((focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)).filter {
+      !offDesktop.contains($0)
+    }
     for name in names {
       guard let index = workspaceIndex(name) else {
         continue
@@ -725,9 +796,11 @@ extension State {
       return nil
     }
     if let workspace {
-      return existing(CellRef(workspace: workspace, cell: cell))
+      return offDesktop.contains(workspace) ? nil : existing(CellRef(workspace: workspace, cell: cell))
     }
-    let names = (focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)
+    let names = ((focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)).filter {
+      !offDesktop.contains($0)
+    }
     return names.lazy.map { CellRef(workspace: $0, cell: cell) }.first { contents(of: $0) != nil }
   }
 
@@ -802,7 +875,8 @@ private func renderedCells(of state: State) -> [RenderedCell] {
   }
 }
 
-/// Renders the active workspaces, then parks the windows of hidden workspaces. Covered cells keep
+/// Renders the active workspaces, then parks the windows of hidden workspaces. Workspaces on another
+/// desktop are left out: macOS hides their windows. Covered cells keep
 /// their window frames, but their headers hide.
 func scene(of state: State) -> Scene {
   var scene = renderedCells(of: state).reduce(into: Scene()) { scene, cell in
@@ -813,7 +887,8 @@ func scene(of state: State) -> Scene {
       scene.windows[window] = .visible(cell.geometry.window)
     }
   }
-  for workspace in state.workspaces where !state.isActive(workspace.name) {
+  for workspace in state.workspaces
+  where !state.isActive(workspace.name) && !state.offDesktop.contains(workspace.name) {
     guard let display = state.displays[workspace.display], let frames = state.frames(of: workspace) else {
       continue
     }

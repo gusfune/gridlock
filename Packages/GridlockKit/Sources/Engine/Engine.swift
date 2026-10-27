@@ -74,9 +74,9 @@ public final class Engine {
   public private(set) var dropTarget: CellRef?
   /// What the user drags now: a window or a header. `nil` when no drag is in progress.
   public private(set) var dropItem: DragItem?
-  /// Displays that show another native desktop (PLAN.md "Native Spaces").
+  /// Displays that show a full-screen app or a desktop with no free workspace (PLAN.md "Native Spaces").
   private var suspended: Set<DisplayID> = []
-  /// Displays that show another macOS Space. Gridlock pauses them.
+  /// Displays that Gridlock pauses, because their desktop has no workspace.
   public var suspendedDisplays: Set<DisplayID> { suspended }
   /// The displays the edition covers. `nil` means every display. A display outside the set acts as
   /// suspended: its windows are not adopted, and a drop there snaps back.
@@ -117,6 +117,13 @@ public final class Engine {
     if case .split(let axis, movesWindow: true) = event, splitTab(axis) {
       return
     }
+    // Gridlock cannot switch macOS desktops. Focusing a window there makes macOS switch, and the
+    // desktop change that follows shows the workspace.
+    if case .activateWorkspace(let name) = event, let window = state.desktopWindow(of: name) {
+      log("engine: workspace \(name) is on another desktop, focusing window \(window)")
+      backend.focus(window)
+      return
+    }
     dispatch(event)
   }
 
@@ -127,6 +134,12 @@ public final class Engine {
     for id in state.floating where placements[id] != nil {
       placements[id] = nil
       overflows[id] = nil
+    }
+    // macOS hides the windows of another desktop. The engine does not write or audit them.
+    for workspace in state.workspaces where state.offDesktop.contains(workspace.name) {
+      for id in workspace.cells.values.flatMap(\.windows) {
+        placements[id] = nil
+      }
     }
     if event.isCommand, let window = state.focus.flatMap(state.contents)?.active {
       backend.focus(window)
@@ -1057,7 +1070,7 @@ extension Event {
   fileprivate var isCommand: Bool {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
-      .reconfigure,
+      .showDesktop, .reconfigure,
       .setRatios, .fitCell, .removeEmptyCells:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.

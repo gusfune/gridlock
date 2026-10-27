@@ -1,5 +1,6 @@
 // AI-generated (Claude, Gridlock M0 spike): CGWindowList queries.
 import CoreGraphics
+import Foundation
 
 /// Returns the IDs of all onscreen windows at the normal layer and above.
 ///
@@ -44,5 +45,23 @@ private func windowInfo(
       return nil
     }
     return info[kCGWindowNumber as String] as? CGWindowID
+  }
+}
+
+/// Returns `true` when an onscreen normal-layer window covers all of `bounds` (a display in CG
+/// coordinates, menu bar area included). Only a full-screen app does that, so the display shows a
+/// full-screen Space.
+public func isFullScreenWindowOnscreen(covering bounds: CGRect) -> Bool {
+  let list =
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+    as? [[String: Any]] ?? []
+  return list.contains { info in
+    guard info[kCGWindowLayer as String] as? Int == 0,
+      let dictionary = info[kCGWindowBounds as String] as? NSDictionary,
+      let frame = CGRect(dictionaryRepresentation: dictionary as CFDictionary)
+    else {
+      return false
+    }
+    return frame.contains(bounds)
   }
 }

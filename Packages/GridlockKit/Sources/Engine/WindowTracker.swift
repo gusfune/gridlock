@@ -134,6 +134,14 @@ public final class WindowTracker: NSObject {
     }
   }
 
+  /// Rescans every app. Windows of a desktop are not on screen until macOS shows that desktop, so
+  /// a desktop switch calls this. Cost: one AX window read per app, on the app executors.
+  public func rescanAll() {
+    for app in NSWorkspace.shared.runningApplications {
+      rescan(app)
+    }
+  }
+
   /// Stops observing `app` and releases its windows from the grid.
   public func release(_ app: NSRunningApplication) {
     let pid = app.processIdentifier
