@@ -654,8 +654,8 @@ extension State {
     }
   }
 
-  /// The neighbour of the focused cell in the same workspace.
-  private func neighbour(_ direction: Direction) -> CellRef? {
+  /// The neighbour of the focused cell in the same workspace. The headers use it for key hints.
+  public func neighbour(_ direction: Direction) -> CellRef? {
     guard let ref = focus, let index = workspaceIndex(ref.workspace),
       let id = frames(of: workspaces[index])?.neighbour(of: ref.cell, toward: direction)
     else {

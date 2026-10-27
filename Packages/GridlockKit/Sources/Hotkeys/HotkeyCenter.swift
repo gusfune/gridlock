@@ -11,6 +11,8 @@ public final class HotkeyCenter {
   private var refs: [EventHotKeyRef] = []
   private var commands: [UInt32: Command] = [:]
   private var handler: EventHandlerRef?
+  /// The chords that registered, for the key hints. Empty after `unregisterAll`.
+  public private(set) var registered: [KeyChord: Command] = [:]
   private let send: (Command) -> Void
 
   /// - Parameter send: Receives the command of each pressed hotkey, on the main thread.
@@ -37,6 +39,7 @@ public final class HotkeyCenter {
       }
       refs.append(ref)
       commands[id] = command
+      registered[chord] = command
     }
     return failed
   }
@@ -48,6 +51,7 @@ public final class HotkeyCenter {
     }
     refs = []
     commands = [:]
+    registered = [:]
   }
 
   fileprivate func pressed(_ id: UInt32) {
