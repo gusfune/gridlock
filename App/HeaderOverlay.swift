@@ -2,6 +2,7 @@
 import AppKit
 import GridlockCore
 import GridlockEngine
+import GridlockHotkeys
 import SwiftUI
 
 /// Shows the cell headers that the engine reports.
@@ -26,6 +27,9 @@ import SwiftUI
 ///
 /// Tooltips: the app is in the background, so AppKit tooltips do not show. A click-through panel
 /// shows the label of the hovered control instead.
+///
+/// Key hints: while the user holds all modifiers of a hotkey, every tab shows the chords that reach it
+/// (`KeyHints`).
 @MainActor
 final class HeaderOverlay {
   private static let settleDelay = Duration.milliseconds(150)
@@ -50,6 +54,19 @@ final class HeaderOverlay {
   private var dropLabel = ""
   private var dragMonitor: Any?
   private weak var engine: Engine?
+  private var modifierWatcher: ModifierWatcher?
+  /// The registered hotkeys. The hints only show chords that work.
+  var keymap: [KeyChord: Command] = [:] {
+    didSet { hints = .none }
+  }
+  /// The hints for the held modifiers, or `.none`.
+  private var hints = KeyHints.none {
+    didSet {
+      if hints != oldValue {
+        update()
+      }
+    }
+  }
   /// `true` fills the corner cut-outs of active windows with the window's own colours.
   var fillsCorners = false {
     didSet {
@@ -102,6 +119,12 @@ final class HeaderOverlay {
     allowCursorInBackground()
     watchDrags()
     sampler.onChange = { [weak self] in self?.update() }
+    modifierWatcher = ModifierWatcher { [weak self] held in
+      guard let self else {
+        return
+      }
+      hints = keyHints(keymap, held: held)
+    }
     resampleTimer = Timer.scheduledTimer(withTimeInterval: Self.resampleInterval, repeats: true) {
       [weak self] _ in
       MainActor.assumeIsolated { self?.resample() }
@@ -231,7 +254,7 @@ final class HeaderOverlay {
     entry.host.rootView = HeaderView(
       header: header, isRounded: isRounded, showsWindowIDs: showsWindowIDs,
       style: styles.style(of: header.cell),
-      actions: actions, fadesUnfocused: styles.fadesUnfocused)
+      actions: actions, fadesUnfocused: styles.fadesUnfocused, hint: hint(for: header))
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
     order(entry.panel, above: header.activeWindow)
     if isSampling, let window = header.activeWindow {
@@ -240,6 +263,27 @@ final class HeaderOverlay {
     showBlock(entry.block, for: header)
     showFill(entry.fill, for: header)
     showPlaceholder(entry.placeholder, for: header)
+  }
+
+  /// The key hints of `header`. The focused cell shows its tab chords. A neighbour cell shows its
+  /// focus arrow before each tab chord. Any other cell shows the tab digits, greyed.
+  private func hint(for header: Header) -> HeaderHint {
+    guard !hints.isEmpty, let state = engine?.state else {
+      return HeaderHint()
+    }
+    if header.isFocused {
+      return HeaderHint(tabs: hints.tabs.mapValues { [$0] })
+    }
+    let directions: [Direction] = [.left, .right, .up, .down]
+    let focus = directions.lazy.filter { state.neighbour($0) == header.cell }.compactMap {
+      self.hints.focus[$0]
+    }
+    .first
+    guard let focus else {
+      return HeaderHint(
+        tabs: hints.tabs.keys.reduce(into: [:]) { $0[$1] = ["\($1 + 1)"] }, isUnreachable: true)
+    }
+    return HeaderHint(tabs: hints.tabs.mapValues { [focus, $0] }, focus: focus)
   }
 
   /// Fills the body of an empty cell with the empty-cell state. Hides for a cell with tabs.
@@ -609,6 +653,8 @@ struct HeaderView: View {
   let actions: HeaderActions
   /// Draws the tint faint while the cell does not have focus.
   var fadesUnfocused = false
+  var hint = HeaderHint()
+  @Environment(\.accessibilityReduceMotion) private var isReduceMotion
 
   var body: some View {
     if let header {
@@ -622,7 +668,8 @@ struct HeaderView: View {
         ForEach(Array(header.tabs.enumerated()), id: \.element.id) { index, tab in
           TabButton(
             tab: tab, isActive: index == header.activeIndex && !tab.isHidden, isRounded: isRounded,
-            showsWindowID: showsWindowIDs
+            showsWindowID: showsWindowIDs, keys: hint.tabs[index] ?? [],
+            isUnreachable: hint.isUnreachable
           ) {
             actions.send(.selectTab(header.cell, index: index))
           }
@@ -668,6 +715,8 @@ struct HeaderView: View {
       .padding(.horizontal, 4)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(background(header))
+      .overlay { FocusHintBadge(chord: header.tabs.isEmpty ? hint.focus : nil) }
+      .animation(isReduceMotion ? nil : .snappy(duration: 0.18), value: hint)
       .contentShape(Rectangle())
       .gesture(dragGesture(.cell(header.cell)))
       .accessibilityHint("Drag a tab or the header onto another cell")
@@ -767,13 +816,26 @@ private struct TabButton: View {
   let isActive: Bool
   let isRounded: Bool
   let showsWindowID: Bool
+  /// The keycaps that reach the tab while hotkey modifiers are held, in press order. They take the
+  /// place of the icon.
+  let keys: [String]
+  /// Draws the keycaps grey, for a tab that no chord reaches.
+  let isUnreachable: Bool
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 4) {
-        if let icon = appIcon(tab.bundleID) {
+        if !keys.isEmpty {
+          HStack(spacing: 2) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+              Keycap(text: key, isDimmed: isUnreachable)
+            }
+          }
+          .transition(.scale(scale: 0.6).combined(with: .opacity))
+        } else if let icon = appIcon(tab.bundleID) {
           Image(nsImage: icon).resizable().frame(width: 14, height: 14).accessibilityHidden(true)
+            .transition(.opacity)
         }
         if showsWindowID {
           Text("#\(tab.id)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
@@ -794,6 +856,60 @@ private struct TabButton: View {
     .accessibilityLabel(tab.title.isEmpty ? "Untitled tab" : tab.title)
     .accessibilityValue(tab.isHidden ? "Hidden" : "")
     .accessibilityAddTraits(isActive ? .isSelected : [])
+  }
+}
+
+/// The key hints of one header, from `KeyHints`.
+struct HeaderHint: Equatable {
+  /// Tab index to the keycaps that reach the tab, in press order: `⌃⌥2` in the focused cell,
+  /// `⌃⌥⇧→` then `⌃⌥2` in a neighbour cell, and the digit alone in any other cell.
+  var tabs: [Int: [String]] = [:]
+  /// `true` when no chord reaches this cell from the focused cell.
+  var isUnreachable = false
+  /// The chord that focuses this cell, for the badge of an empty neighbour cell.
+  var focus: String?
+}
+
+/// A key on a small keycap, sized to the 14 pt tab icon. Accent-coloured, or grey when dimmed.
+private struct Keycap: View {
+  let text: String
+  var isDimmed = false
+
+  var body: some View {
+    Text(text)
+      .font(.system(size: 10, weight: .bold, design: .rounded)).monospacedDigit()
+      .foregroundStyle(.white)
+      .padding(.horizontal, 3)
+      .frame(minWidth: 14, minHeight: 14)
+      .background(
+        RoundedRectangle(cornerRadius: 3.5).fill(isDimmed ? Color.secondary.opacity(0.6) : Color.accentColor)
+          .shadow(color: .black.opacity(0.3), radius: 0, y: 1)
+      )
+      .fixedSize()
+      .accessibilityHidden(true)
+  }
+}
+
+/// The focus chord of an empty neighbour cell, centred on its header. A cell with tabs shows the
+/// chord on each tab instead.
+private struct FocusHintBadge: View {
+  let chord: String?
+
+  var body: some View {
+    if let chord {
+      HStack(spacing: 4) {
+        Keycap(text: chord)
+        Text("Focus").font(.system(size: 11, weight: .medium))
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(.thickMaterial))
+      .overlay(Capsule().stroke(Color.accentColor.opacity(0.6), lineWidth: 1))
+      .fixedSize()
+      .allowsHitTesting(false)
+      .transition(.scale(scale: 0.85).combined(with: .opacity))
+      .accessibilityHidden(true)
+    }
   }
 }
 

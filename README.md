@@ -70,6 +70,8 @@ Gridlock covers the macOS close, minimize, and zoom buttons of managed windows. 
 
 Gridlock manages all regular apps by default. To stop or start managing an app, make it the frontmost app, open the Gridlock menu, and click "Manage <app>". The change applies at once. Windows of a newly managed app go to the cell closest to where they are. An app that had windows off screen when Gridlock started joins the grid when you activate it. Windows that stay above other windows, such as Chrome picture-in-picture or an always-on-top window, are never managed.
 
+Hold all modifier keys of a tab or focus shortcut, for example Control-Option, to see key hints on every tab. After a moment, each tab of the focused cell shows its tab shortcut, such as ⌃⌥2. Each tab of a neighbour cell shows the focus shortcut for that cell and then the tab shortcut, such as ⌃⌥⇧→ then ⌃⌥2. Tabs of other cells show their number in grey. An empty neighbour cell shows its focus shortcut on the header. Hints show only shortcuts that Gridlock registered. Release the keys to hide them.
+
 The default keys follow the Magnet chords. If Magnet runs at the same time, disable its shortcuts, because both apps react to the same keys.
 
 To change a shortcut, open Settings > Hotkeys, click the shortcut, and press the new keys. Escape cancels and Delete removes the shortcut. The tab covers next and previous tab, move tab left, right, up, and down, and split side by side or top and bottom. Gridlock saves the change to the `[keys]` table of `gridlock.toml` and rewrites that table, so comments inside it go. A warning icon marks a shortcut that another app holds. For other commands, edit `[keys]` by hand.

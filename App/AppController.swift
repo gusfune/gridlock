@@ -301,6 +301,7 @@ final class AppController: NSObject {
       }
     }
     let failed = center.register(keymap)
+    overlay?.keymap = center.registered
     takenChords = Set(failed)
     if !failed.isEmpty {
       gridlockLog("hotkeys: taken by another app: \(failed.map(\.description).sorted())")
@@ -912,6 +913,7 @@ final class AppController: NSObject {
       isRecordingKeys = isOn
       if isOn {
         hotkeys?.unregisterAll()
+        overlay?.keymap = [:]
       } else if let engine, engine.isManaging {
         startHotkeys(applied.keymap, engine: engine)
       }
@@ -1017,6 +1019,7 @@ final class AppController: NSObject {
   /// Stops input, then unhides every hidden window.
   private func stopManaging(completion: @escaping @MainActor () -> Void) {
     hotkeys?.unregisterAll()
+    overlay?.keymap = [:]
     takenChords = []
     tracker?.stop()
     guard let engine else {
