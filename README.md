@@ -139,6 +139,8 @@ A `[[blueprint]]` slot is `"cell = app, app"` with bundle IDs or the groups `@br
 
 Each macOS desktop (Space) shows its own Gridlock workspace, with its own layout. The desktop where Gridlock starts shows the workspace that was visible last time. Each other desktop takes the next empty workspace of its display on its first visit. With `workspaces-per-display = 3`, three desktops get their own grid. A desktop with no empty workspace left, and a full-screen app, pause Gridlock on that display. Show workspace (Ctrl-Opt-Cmd-number) for a workspace on another desktop focuses one of its windows, so macOS switches to that desktop. An empty workspace there cannot be shown that way. You cannot send a window to a workspace on another desktop; move it with Mission Control instead.
 
+Each display section of the menu has "Enabled on Display" and "Enabled on Current Desktop". Turn a display off, and Gridlock lets go of its windows: they stay where they are, and windows of hidden workspaces come back from the corner. The display stays off across restarts and reconnects. "Enabled on Current Desktop" does the same for the desktop that display shows now, and pauses Gridlock there. Windows of that display on other desktops stay managed. Turn the desktop on again, and it gets its workspace back and picks up the windows on screen. A desktop that is off does not stay off after a restart.
+
 macOS gives apps no ID for a desktop, so Gridlock knows a desktop only while it runs. After a restart, the first window restored on a desktop brings back its saved workspace when that workspace is empty.
 
 ## Recovery

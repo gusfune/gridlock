@@ -793,6 +793,24 @@ struct LicensedDisplayTests {
     #expect(backend.writes.count == writes, "no write for a released window after the restore")
   }
 
+  @Test("a workspace release frees only its windows and restores hidden ones")
+  func releaseWorkspaces() throws {
+    let (engine, backend) = try makeTwoDisplayEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, pid: 200, app: "com.side", frame: onRight))
+    engine.windowAppeared(snapshot(3, pid: 300, app: "com.side2", frame: onRight))
+    backend.flush()
+    let hidden = try #require(engine.hideRecords[3])
+    let workspace = try #require(engine.state.cell(of: 3)?.workspace)
+    var isDone = false
+    engine.release(workspaces: [workspace]) { isDone = true }
+    backend.flush()
+    #expect(isDone)
+    #expect(engine.state.cell(of: 1) != nil && engine.state.cell(of: 2) != nil)
+    #expect(engine.managedWindow(3) == nil && engine.hideRecords.isEmpty)
+    #expect(backend.frames[3] == hidden.restore)
+  }
+
   @Test("an unlicensed display adopts nothing")
   func noAdoption() throws {
     let (engine, backend) = try makeTwoDisplayEngine()

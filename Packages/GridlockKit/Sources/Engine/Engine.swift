@@ -78,8 +78,9 @@ public final class Engine {
   private var suspended: Set<DisplayID> = []
   /// Displays that Gridlock pauses, because their desktop has no workspace.
   public var suspendedDisplays: Set<DisplayID> { suspended }
-  /// The displays the edition covers. `nil` means every display. A display outside the set acts as
-  /// suspended: its windows are not adopted, and a drop there snaps back.
+  /// The displays Gridlock covers: the edition's displays without the ones the user turned off. `nil`
+  /// means every display. A display outside the set acts as suspended: its windows are not adopted,
+  /// and a drop there snaps back.
   private var licensed: Set<DisplayID>?
   public var licensedDisplays: Set<DisplayID>? { licensed }
   /// Windows of a release in progress. `apply` skips every effect for them, so none is parked again.
@@ -827,14 +828,14 @@ public final class Engine {
     restore(hideRecords.values.sorted { $0.window < $1.window }, onFailure: { _ in }, completion: completion)
   }
 
-  /// Sets the displays the edition covers, then calls `completion`.
+  /// Sets the displays Gridlock covers, then calls `completion`. The app passes the displays of the
+  /// edition without the displays the user turned off.
   ///
   /// When the set gets smaller, the windows whose workspace is on a display that left the set are
-  /// released in one batch: the reducer drops them, hidden ones go back to their saved frame, and the
-  /// engine forgets them after every restore has answered. A failed restore goes to `onReleaseFailed`.
+  /// released (see `release(_:reason:completion:)`).
   ///
   /// - Parameters:
-  ///   - ids: The licensed displays, or `nil` for every display.
+  ///   - ids: The covered displays, or `nil` for every display.
   ///   - completion: Runs once, after the release.
   public func setLicensedDisplays(_ ids: Set<DisplayID>?, completion: @escaping @MainActor () -> Void) {
     licensed = ids
@@ -844,12 +845,31 @@ public final class Engine {
       return
     }
     // The workspace display decides, not the frame, so a window still moving to its cell stays.
-    let targets = owners.keys.filter { id in display(of: id).map { !ids.contains($0) } ?? false }.sorted()
+    let targets = owners.keys.filter { id in display(of: id).map { !ids.contains($0) } ?? false }
+    release(targets, reason: "on unlicensed displays", completion: completion)
+  }
+
+  /// Releases the windows of `workspaces`, then calls `completion`. For a macOS desktop that the user
+  /// turns off: its windows stay where they are, and parked ones come back.
+  public func release(workspaces: Set<String>, completion: @escaping @MainActor () -> Void) {
+    let targets = owners.keys.filter { id in
+      state.cell(of: id).map { workspaces.contains($0.workspace) } ?? false
+    }
+    release(targets, reason: "of workspaces \(workspaces.sorted())", completion: completion)
+  }
+
+  /// Releases `targets` in one batch: the reducer drops them, hidden ones go back to their saved
+  /// frame, and the engine forgets them after every restore has answered. A failed restore goes to
+  /// `onReleaseFailed`.
+  private func release(
+    _ targets: some Collection<WindowID>, reason: String, completion: @escaping @MainActor () -> Void
+  ) {
+    let targets = targets.sorted()
     guard !targets.isEmpty else {
       completion()
       return
     }
-    log("engine: releasing \(targets.count) window(s) on unlicensed displays")
+    log("engine: releasing \(targets.count) window(s) \(reason)")
     releasing.formUnion(targets)
     for id in targets {
       placements[id] = nil
@@ -975,7 +995,7 @@ public final class Engine {
     state.cell(of: window).flatMap { ref in state.workspaces.first { $0.name == ref.workspace }?.display }
   }
 
-  /// `true` when `display` shows another Space or is outside the licensed displays.
+  /// `true` when `display` is suspended or outside the covered displays.
   private func isPaused(_ display: DisplayID) -> Bool {
     suspended.contains(display) || !(licensed?.contains(display) ?? true)
   }

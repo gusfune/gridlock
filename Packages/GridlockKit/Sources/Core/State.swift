@@ -255,10 +255,12 @@ public struct State: Sendable {
 
   /// A workspace of `display` for a desktop seen the first time: the first empty one that is neither
   /// visible nor on another desktop. A hidden workspace with windows parks them on the desktop it
-  /// left, so it is not free. `nil` when none is free.
-  public func freeWorkspace(on display: DisplayID) -> String? {
+  /// left, so it is not free. `excluded` holds workspaces bound to a desktop the user turned off.
+  /// `nil` when none is free.
+  public func freeWorkspace(on display: DisplayID, excluding excluded: Set<String> = []) -> String? {
     workspaces.first {
       $0.display == display && $0.isEmpty && !isActive($0.name) && !offDesktop.contains($0.name)
+        && !excluded.contains($0.name)
     }?.name
   }
 

@@ -26,6 +26,9 @@ final class SpaceSentinels {
     let window: NSWindow
     /// The workspace the desktop shows. `nil` while no workspace was free for it.
     var workspace: String?
+    /// `false` after the user turns Gridlock off on this desktop. The display is suspended while it
+    /// shows the desktop. Lasts for the process only, like the token.
+    var isEnabled = true
 
     init(display: DisplayID, window: NSWindow) {
       self.display = display
@@ -46,11 +49,32 @@ final class SpaceSentinels {
     current = current.filter { displays.contains($0.key) }
   }
 
+  /// `false` when the user turned Gridlock off on the desktop `display` shows now. `nil` when that
+  /// desktop has no token yet, or is a full-screen app.
+  func isEnabled(on display: DisplayID) -> Bool? {
+    shownDesktop(on: display)?.isEnabled
+  }
+
+  /// Turns Gridlock on or off for the desktop `display` shows now. Call `update` next. A desktop
+  /// turned off keeps its workspace, so turning it on again shows the same workspace.
+  func setEnabled(_ isEnabled: Bool, on display: DisplayID, state: State) {
+    guard let desktop = shownDesktop(on: display) else {
+      return
+    }
+    if !isEnabled, current[display] === desktop {
+      desktop.workspace = state.activeWorkspaces[display] ?? desktop.workspace
+      current[display] = nil
+    }
+    desktop.isEnabled = isEnabled
+    gridlockLog("spaces: desktop on display \(display) turned \(isEnabled ? "on" : "off")")
+  }
+
   /// Finds the desktop each display shows now and the workspace bound to it.
   ///
   /// The desktop each display leaves keeps the workspace that `state` shows there, so a workspace
   /// switch on a desktop sticks to it. A display seen for the first time keeps its visible workspace.
-  /// A new desktop gets `State.freeWorkspace`.
+  /// A new desktop gets `State.freeWorkspace`, without the workspaces of desktops turned off. A desktop
+  /// turned off is unmanaged.
   func update(state: State) -> [(DisplayID, ShownDesktop)] {
     NSScreen.screens.map { screen in
       let display = displayID(of: screen)
@@ -59,9 +83,8 @@ final class SpaceSentinels {
         left.workspace = shown
       }
       current[display] = nil
-      guard
-        let desktop = desktops.first(where: { $0.display == display && $0.window.isOnActiveSpace })
-          ?? newDesktop(on: screen, display: display)
+      guard let desktop = shownDesktop(on: display) ?? newDesktop(on: screen, display: display),
+        desktop.isEnabled
       else {
         return (display, .unmanaged)
       }
@@ -70,13 +93,20 @@ final class SpaceSentinels {
         return (display, .managed(workspace: workspace, isNew: false))
       }
       let isNew = !isFirstUpdate
-      guard let workspace = isNew ? state.freeWorkspace(on: display) : state.activeWorkspaces[display] else {
+      let excluded = Set(desktops.filter { !$0.isEnabled }.compactMap(\.workspace))
+      let free =
+        isNew ? state.freeWorkspace(on: display, excluding: excluded) : state.activeWorkspaces[display]
+      guard let workspace = free else {
         return (display, .unmanaged)
       }
       desktop.workspace = workspace
       current[display] = desktop
       return (display, .managed(workspace: workspace, isNew: isNew))
     }
+  }
+
+  private func shownDesktop(on display: DisplayID) -> Desktop? {
+    desktops.first { $0.display == display && $0.window.isOnActiveSpace }
   }
 
   /// Opens a token on the desktop `screen` shows. Returns `nil` for a full-screen app, whose Space

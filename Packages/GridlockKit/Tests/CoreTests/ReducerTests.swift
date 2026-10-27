@@ -796,6 +796,7 @@ struct DesktopTests {
   func freeWorkspace() throws {
     let start = try makeState()
     #expect(start.freeWorkspace(on: "main") == "mail")
+    #expect(start.freeWorkspace(on: "main", excluding: ["mail"]) == nil)
     let parked = run(start, [.windowAppeared(window(2, app: "com.apple.mail"))]).0
     #expect(parked.freeWorkspace(on: "main") == nil)
   }

@@ -400,9 +400,21 @@ final class AppController: NSObject {
     Set(planWorkspaces(config, displays: displays, overrides: [:], edition: .free).workspaces.map(\.name))
   }
 
-  /// The displays the edition covers: the main display in Free, `nil` (every display) in Pro.
+  /// The displays Gridlock covers: the main display in Free, every display in Pro, without the
+  /// displays the user turned off. `nil` means every display, in Pro only.
   private func licensedDisplays(_ displays: [Display]) -> Set<DisplayID>? {
-    edition == .pro ? nil : Set(displays.prefix(1).map(\.id))
+    let ids = Set((edition == .pro ? displays : Array(displays.prefix(1))).map(\.id)).subtracting(
+      disabledDisplays)
+    return edition == .pro && ids.count == displays.count ? nil : ids
+  }
+
+  /// The user defaults key of the displays the user turned off, by display UUID.
+  private static let disabledDisplaysKey = "disabledDisplays"
+
+  /// The displays the user turned off with "Enabled on Display". Kept on the Mac across restarts.
+  private var disabledDisplays: Set<DisplayID> {
+    get { Set(UserDefaults.standard.stringArray(forKey: Self.disabledDisplaysKey) ?? []) }
+    set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.disabledDisplaysKey) }
   }
 
   /// Brings the engine to the current edition, config, and displays.
@@ -442,12 +454,24 @@ final class AppController: NSObject {
       }
       return
     }
-    let wasLimited = engine.licensedDisplays != nil
-    engine.setLicensedDisplays(nil) {}
-    applyConfig(loader.config)
-    if wasLimited {
-      for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
-        tracker?.rescan(app)
+    let previous = engine.licensedDisplays
+    let covered = licensedDisplays(displays)
+    isTransitioning = true
+    engine.setLicensedDisplays(covered) { [weak self] in
+      guard let self else {
+        return
+      }
+      isTransitioning = false
+      applyConfig(loader.config)
+      // Displays that came back into the set have windows that Gridlock left alone.
+      if let previous, covered.map({ !$0.isSubset(of: previous) }) ?? true {
+        for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
+          tracker?.rescan(app)
+        }
+      }
+      if needsReconcile {
+        needsReconcile = false
+        reconcile()
       }
     }
   }
@@ -589,6 +613,8 @@ final class AppController: NSObject {
     store.consumeArchived(added.consumedOverrides)
     gridlockLog("gridlock: \(displays.count) display(s), \(added.workspaces.count) new workspace(s)")
     engine.send(.displaysChanged(displays, added: added.workspaces))
+    // A display the user turned off stays off when it connects again.
+    engine.setLicensedDisplays(licensedDisplays(displays)) {}
   }
 
   /// Runs `switchSetup` once the display changes stop for `displaySettleDelay`.
@@ -717,8 +743,27 @@ final class AppController: NSObject {
     return displays.enumerated().flatMap { position, display -> [NSMenuItem] in
       let place = displays.count == 2 ? (position == 0 ? "Left" : "Right") : "Display \(position + 1)"
       var items: [NSMenuItem] = [.separator(), label("\(place): \(screens[display.id] ?? "display")")]
+      let displayToggle = item("Enabled on Display", #selector(toggleDisplay(_:)))
+      displayToggle.representedObject = display.id
+      displayToggle.indentationLevel = 1
+      guard !disabledDisplays.contains(display.id) else {
+        displayToggle.state = .off
+        return items + [displayToggle]
+      }
       if let licensed = engine.licensedDisplays, !licensed.contains(display.id) {
         return items + [label("  Pro: Gridlock Free manages the main display only")]
+      }
+      displayToggle.state = .on
+      items.append(displayToggle)
+      if let isDesktopOn = sentinels.isEnabled(on: display.id) {
+        let desktopToggle = item("Enabled on Current Desktop", #selector(toggleDesktop(_:)))
+        desktopToggle.representedObject = display.id
+        desktopToggle.indentationLevel = 1
+        desktopToggle.state = isDesktopOn ? .on : .off
+        items.append(desktopToggle)
+        if !isDesktopOn {
+          return items
+        }
       }
       let isPaused = engine.suspendedDisplays.contains(display.id)
       if isPaused {
@@ -779,6 +824,42 @@ final class AppController: NSObject {
     entry.representedObject = bundleID
     entry.state = isManaged(bundleID) ? .on : .off
     return entry
+  }
+
+  /// Turns Gridlock on or off for one display. Off releases the windows of its workspaces: they stay
+  /// where they are, and parked ones come back.
+  @objc private func toggleDisplay(_ sender: NSMenuItem) {
+    guard let display = sender.representedObject as? DisplayID else {
+      return
+    }
+    let isOff = disabledDisplays.contains(display)
+    if isOff {
+      disabledDisplays.remove(display)
+    } else {
+      disabledDisplays.insert(display)
+    }
+    gridlockLog("gridlock: display \(display) turned \(isOff ? "on" : "off")")
+    reconcile()
+  }
+
+  /// Turns Gridlock on or off for the macOS desktop that one display shows now. Off suspends the
+  /// display on that desktop and releases the visible workspace and the parked ones of the display.
+  /// Workspaces on other desktops keep their windows, because macOS hides those windows.
+  @objc private func toggleDesktop(_ sender: NSMenuItem) {
+    guard let engine, let display = sender.representedObject as? DisplayID,
+      let isOn = sentinels.isEnabled(on: display)
+    else {
+      return
+    }
+    sentinels.setEnabled(!isOn, on: display, state: engine.state)
+    spaceChanged()
+    guard isOn else {
+      return
+    }
+    let state = engine.state
+    let names = state.workspaces.filter { $0.display == display && !state.offDesktop.contains($0.name) }.map(
+      \.name)
+    engine.release(workspaces: Set(names)) {}
   }
 
   @objc private func toggleManaged(_ sender: NSMenuItem) {
