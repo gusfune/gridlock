@@ -207,6 +207,13 @@ public struct State: Sendable {
   public internal(set) var floating: Set<WindowID> = []
   /// The window the OS focused last, managed or floating.
   public internal(set) var focusedWindow: WindowID?
+  /// Windows in the scratchpad, in no cell. The last one is on top. They show together in a centred
+  /// frame over the grid, or park while the scratchpad is hidden.
+  public internal(set) var scratchpad: [WindowID] = []
+  /// The display that shows the scratchpad, or `nil` while it is hidden.
+  public internal(set) var scratchpadDisplay: DisplayID?
+  /// The display that showed the scratchpad last. Hidden scratchpad windows park there.
+  public internal(set) var scratchpadHome: DisplayID?
 
   /// Activates the first workspace of each display and focuses the first cell of the first one.
   public init(settings: FrameSettings, displays: [Display], workspaces: [Workspace], rules: [Rule]) {
@@ -264,6 +271,19 @@ public struct State: Sendable {
       }
     }
     return nil
+  }
+
+  /// The display of the focused cell, else the first display.
+  public var focusedDisplay: DisplayID? {
+    focus.flatMap { ref in workspaceIndex(ref.workspace).map { workspaces[$0].display } }
+      ?? orderedDisplays.first?.id
+  }
+
+  /// The display where the scratchpad shows or parks: the showing display, else the last one that
+  /// showed it, else the focused display. Only connected displays count.
+  public var scratchpadParkingDisplay: DisplayID? {
+    [scratchpadDisplay, scratchpadHome].lazy.compactMap { $0 }.first { displays[$0] != nil }
+      ?? focusedDisplay
   }
 
   /// Returns the contents of `ref`, or `nil` when the cell does not exist.

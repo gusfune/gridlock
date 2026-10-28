@@ -128,10 +128,22 @@ public final class Engine {
       placements[id] = nil
       overflows[id] = nil
     }
-    if event.isCommand, let window = state.focus.flatMap(state.contents)?.active {
+    if event.isCommand, let window = focusTarget(after: event) {
       backend.focus(window)
     }
     onChange?()
+  }
+
+  /// The window that takes focus after a command: the top scratchpad window when the command showed
+  /// the scratchpad, else the active window of the focused cell.
+  private func focusTarget(after event: Event) -> WindowID? {
+    if case .toggleScratchpad = event, state.scratchpadDisplay != nil {
+      return state.scratchpad.last
+    }
+    if case .focusWindow(let window) = event {
+      return owners[window] == nil ? nil : window
+    }
+    return state.focus.flatMap(state.contents)?.active
   }
 
   /// The headers to show: visible cells on displays that are not suspended, in stable order.
@@ -341,7 +353,9 @@ public final class Engine {
       ?? restoreHint?(snapshot, order)
       ?? (isNearPosition ? state.positionTarget(of: snapshot.report.frame) : nil)
     send(.windowAppeared(snapshot.info, restoreHint: hint))
-    if state.cell(of: id) == nil {
+    if state.scratchpad.contains(id) {
+      log("engine: placed \(snapshot.info.bundleID) window \(id) in the scratchpad")
+    } else if state.cell(of: id) == nil {
       infos[id] = nil
       owners[id] = nil
     } else {
@@ -959,7 +973,12 @@ public final class Engine {
   }
 
   private func display(of window: WindowID) -> DisplayID? {
-    state.cell(of: window).flatMap { ref in state.workspaces.first { $0.name == ref.workspace }?.display }
+    if state.scratchpad.contains(window) {
+      return state.scratchpadParkingDisplay
+    }
+    return state.cell(of: window).flatMap { ref in
+      state.workspaces.first { $0.name == ref.workspace }?.display
+    }
   }
 
   /// `true` when `display` shows another Space or is outside the licensed displays.
@@ -1064,7 +1083,8 @@ extension Event {
     case .toggleFloat:
       false
     case .focus, .selectTab, .cycleTab, .jumpToTab, .focusCell, .moveTab, .swap, .assign, .swapCells, .split,
-      .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay, .applyLayout:
+      .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay, .applyLayout,
+      .toggleScratchpad, .moveToScratchpad, .focusWindow:
       true
     }
   }

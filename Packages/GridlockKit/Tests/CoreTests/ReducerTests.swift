@@ -753,3 +753,95 @@ struct ReloadTests {
     #expect(try parseLayout(layout.dsl).dsl == layout.dsl)
   }
 }
+
+/// Scratchpad on the 1000×600 display: 600×420, centred.
+private let scratchFrame = CGRect(x: 200, y: 90, width: 600, height: 420)
+private let scratchParked = CGRect(x: 999, y: 599, width: 600, height: 420)
+
+extension ReducerTests {
+  @Test("move to scratchpad parks the window, and toggle shows it centred and focused")
+  func scratchpadToggle() throws {
+    var (state, effects) = run(
+      try makeState(), [.windowAppeared(window(1)), .windowAppeared(window(2)), .windowFocused(2)])
+    (state, effects) = reduce(state, .moveToScratchpad)
+    #expect(state.scratchpad == [2])
+    #expect(state.cell(of: 2) == nil)
+    #expect(state.scratchpadDisplay == nil)
+    #expect(effects == [.park(2, scratchParked, restore: scratchFrame), .raise(1)])
+
+    (state, effects) = reduce(state, .toggleScratchpad)
+    #expect(state.scratchpadDisplay == "main")
+    #expect(state.focusedWindow == 2)
+    #expect(effects == [.setFrame(2, scratchFrame), .raise(2)])
+
+    // Focus inside the scratchpad: the toggle hides it.
+    (state, effects) = reduce(state, .toggleScratchpad)
+    #expect(state.scratchpadDisplay == nil)
+    #expect(effects == [.park(2, scratchParked, restore: scratchFrame)])
+  }
+
+  @Test("toggle with focus outside the shown scratchpad raises it")
+  func scratchpadRaise() throws {
+    var (state, _) = run(
+      try makeState(),
+      [
+        .windowAppeared(window(1)), .windowAppeared(window(2)), .windowFocused(2), .moveToScratchpad,
+        .toggleScratchpad,
+      ])
+    (state, _) = reduce(state, .windowFocused(1))
+    let effects: [Effect]
+    (state, effects) = reduce(state, .toggleScratchpad)
+    #expect(state.scratchpadDisplay == "main")
+    #expect(effects == [.raise(2)])
+  }
+
+  @Test("move on a scratchpad window puts it back as a tab of the focused cell")
+  func scratchpadMoveBack() throws {
+    var (state, effects) = run(
+      try makeState(),
+      [
+        .windowAppeared(window(1)), .windowAppeared(window(2)), .windowFocused(2), .moveToScratchpad,
+        .toggleScratchpad,
+      ])
+    (state, effects) = reduce(state, .moveToScratchpad)
+    #expect(state.scratchpad.isEmpty)
+    #expect(state.contents(of: code)?.windows == [1, 2])
+    #expect(effects == [.setFrame(2, codeWindow), .raise(2)])
+  }
+
+  @Test("a scratchpad rule sends a new window to the hidden scratchpad")
+  func scratchpadRule() throws {
+    var state = try makeState()
+    state.rules = [try Rule(app: "com.mitchellh.ghostty", target: .scratchpad)]
+    let (next, effects) = reduce(state, .windowAppeared(window(1, app: "com.mitchellh.ghostty")))
+    #expect(next.scratchpad == [1])
+    #expect(effects == [.park(1, scratchParked, restore: scratchFrame)])
+  }
+
+  @Test("focusing a hidden scratchpad window shows the scratchpad, and closing the last one hides it")
+  func scratchpadFocusAndGone() throws {
+    var (state, _) = run(
+      try makeState(), [.windowAppeared(window(1)), .windowFocused(1), .moveToScratchpad, .windowFocused(1)])
+    #expect(state.scratchpadDisplay == "main")
+    (state, _) = reduce(state, .windowGone(1))
+    #expect(state.scratchpad.isEmpty)
+    #expect(state.scratchpadDisplay == nil)
+  }
+
+  @Test("focus window shows its hidden workspace and selects its tab")
+  func focusWindowCommand() throws {
+    let (state, effects) = run(
+      try makeState(),
+      [
+        .windowAppeared(window(1)), .windowAppeared(window(2)),
+        .windowAppeared(window(3, app: "com.apple.mail")), .focusWindow(1),
+      ])
+    #expect(state.contents(of: code)?.active == 1)
+    #expect(state.focus == code)
+    #expect(effects == [.raise(1)])
+    let (mail, mailEffects) = reduce(state, .focusWindow(3))
+    #expect(mail.activeWorkspaces["main"] == "mail")
+    #expect(mail.focus == inbox)
+    #expect(mailEffects.last == .raise(3))
+  }
+}

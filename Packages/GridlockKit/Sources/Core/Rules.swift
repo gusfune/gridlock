@@ -8,6 +8,8 @@ public enum RuleTarget: Sendable, Hashable {
   case cell(workspace: String?, cell: CellID)
   /// Gridlock leaves the window alone.
   case float
+  /// The window goes to the scratchpad, hidden.
+  case scratchpad
 }
 
 /// A rule error, raised when the config is loaded.
