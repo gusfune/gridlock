@@ -141,6 +141,20 @@
       "mode": "no-view"
     },
     {
+      "name": "grid-scratchpad",
+      "title": "Grid: Show or Hide Scratchpad",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `scratchpad:toggle` command.",
+      "mode": "no-view"
+    },
+    {
+      "name": "grid-move-to-scratchpad",
+      "title": "Grid: Move Window to Scratchpad",
+      "subtitle": "Gridlock",
+      "description": "Runs the Gridlock `scratchpad:move` command.",
+      "mode": "no-view"
+    },
+    {
       "name": "grid-next-tab",
       "title": "Grid: Next Tab",
       "subtitle": "Gridlock",
@@ -219,6 +233,13 @@
           "required": true
         }
       ]
+    },
+    {
+      "name": "find-window",
+      "title": "Grid: Find Window",
+      "subtitle": "Gridlock",
+      "description": "Lists the windows Gridlock manages and focuses the one you pick. Needs the control socket on in Gridlock Settings.",
+      "mode": "view"
     }
   ],
   "dependencies": {

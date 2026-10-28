@@ -40,6 +40,8 @@ const expectedCommands: Record<string, string> = {
   "grid-split-horizontal": "split:h",
   "grid-split-vertical": "split:v",
   "grid-float": "float:toggle",
+  "grid-scratchpad": "scratchpad:toggle",
+  "grid-move-to-scratchpad": "scratchpad:move",
   "grid-next-tab": "tab:next",
   "grid-previous-tab": "tab:prev",
   "grid-next-display": "display:next",
@@ -54,6 +56,8 @@ const sourceDirectory = new URL("../src/", import.meta.url)
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   commands: ManifestCommand[]
 }
+/** The `Grid:` no-view commands. The view commands, such as `find-window`, have their own tests. */
+const gridCommands = manifest.commands.filter((command) => command.name.startsWith("grid-"))
 
 const events: string[] = []
 const execFileCalls: ExecFileCall[] = []
@@ -98,7 +102,7 @@ beforeEach(() => {
 })
 
 test("the manifest, the source files, and the expected table list the same commands", () => {
-  const manifestNames = manifest.commands.map((command) => command.name).sort()
+  const manifestNames = gridCommands.map((command) => command.name).sort()
   const sourceNames = readdirSync(sourceDirectory)
     .filter((file) => file.startsWith("grid-") && file.endsWith(".ts"))
     .map((file) => file.replace(/\.ts$/, ""))
@@ -108,7 +112,7 @@ test("the manifest, the source files, and the expected table list the same comma
 })
 
 test("only commands with a target placeholder take a required argument", () => {
-  for (const command of manifest.commands) {
+  for (const command of gridCommands) {
     assert.equal(command.mode, "no-view", command.name)
     const takesTarget = expectedCommands[command.name].endsWith(":3")
     assert.deepEqual(
