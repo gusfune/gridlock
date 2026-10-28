@@ -7,7 +7,9 @@ import CoreGraphics
 /// An OS event or a user command.
 public enum Event: Sendable, Hashable {
   /// A window was first seen. `restoreHint` is a manual assignment restored from `state.json`.
-  case windowAppeared(WindowInfo, restoreHint: RestoreTarget? = nil)
+  /// `workspace` is the workspace of the window's macOS Space in spaces mode. It limits the hint, the
+  /// rule cell, and the slot to that workspace.
+  case windowAppeared(WindowInfo, restoreHint: RestoreTarget? = nil, workspace: String? = nil)
   case windowGone(WindowID)
   /// The OS focused a window. A managed window becomes the active tab and its cell gets focus.
   case windowFocused(WindowID)
@@ -54,10 +56,17 @@ public enum Event: Sendable, Hashable {
   /// Removes every empty cell that is not the last cell of its workspace. Sent once after start, when
   /// the windows of the last session are back, so cells they no longer fill go away.
   case removeEmptyCells
+  /// `removeEmptyCells` for the named workspaces only. Spaces mode prunes a workspace only after its
+  /// Space showed once, so the windows on it had a chance to come back.
+  case pruneEmptyCells(Set<String>)
   /// Shows a workspace on its display and focuses its entry cell. The workspace it replaces hides.
   case activateWorkspace(String)
   /// Sends the active tab of the focused cell to the entry cell of another workspace. Focus stays.
   case moveToWorkspace(String)
+  /// Spaces mode: macOS shows other Spaces or moved windows between them. `shown` maps each display
+  /// to the workspace of its current Space. Each window in `moves` goes to the entry cell of its
+  /// workspace. One event gives one diff, so no in-between state writes a frame.
+  case spacesObserved(shown: [DisplayID: String], moves: [WindowID: String])
   /// Moves the active tab of the focused cell to the entry cell of the active workspace on the
   /// display `offset` steps to the right (negative: left), with wrap-around. Focus follows.
   case moveToDisplay(Int)
@@ -114,8 +123,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
   var raises: [WindowID] = []
 
   switch event {
-  case .windowAppeared(let info, let restoreHint):
-    raises = next.place(info, restoreHint: restoreHint)
+  case .windowAppeared(let info, let restoreHint, let workspace):
+    raises = next.place(info, restoreHint: restoreHint, scope: workspace)
   case .windowGone(let window):
     raises = next.removeWindow(window)
   case .windowFocused(let window):
@@ -157,11 +166,11 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
   case .fitCell(let ref, let width, let height):
     next.fitCell(ref, width: width, height: height)
   case .removeEmptyCells:
-    for workspace in next.workspaces {
-      for cell in workspace.layout.cellIDs {
-        next.removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
-      }
-    }
+    next.removeEmptyCells(in: Set(next.workspaces.map(\.name)))
+  case .pruneEmptyCells(let names):
+    next.removeEmptyCells(in: names)
+  case .spacesObserved(let shown, let moves):
+    next.observeSpaces(shown: shown, moves: moves)
   case .activateWorkspace(let name):
     raises = next.activateWorkspace(name)
   case .moveToWorkspace(let name):
@@ -194,20 +203,30 @@ public func initialEffects(for state: State) -> [Effect] {
 // MARK: - Event handlers
 
 extension State {
-  fileprivate mutating func place(_ info: WindowInfo, restoreHint: RestoreTarget?) -> [WindowID] {
+  /// With a `scope` (spaces mode), the window stays in that workspace: a hint for another workspace
+  /// uses only its position, and a rule's workspace is ignored, because a move to another workspace
+  /// would switch the user's Space.
+  fileprivate mutating func place(_ info: WindowInfo, restoreHint: RestoreTarget?, scope: String?)
+    -> [WindowID]
+  {
     guard info.isManageable, cell(of: info.id) == nil else {
       return []
     }
     let rule = matchRule(rules, bundleID: info.bundleID, title: info.title)
     // A hint whose cell is gone goes to the closest cell where that cell was.
     let hinted = restoreHint.flatMap { hint in
-      existing(hint.cell) ?? hint.center.flatMap { closestCell(in: hint.cell.workspace, to: $0) }
+      let workspace = scope ?? hint.cell.workspace
+      let cell = hint.cell.workspace == workspace ? existing(hint.cell) : nil
+      return cell ?? hint.center.flatMap { closestCell(in: workspace, to: $0) }
     }
     if hinted == nil, rule == .float {
       return []
     }
-    let explicit = hinted ?? rule.flatMap(ruleCell) ?? slotCell(for: info.bundleID)
-    let fallback = explicit == nil ? focus.map { cellForNewWindow($0) } : nil
+    let explicit =
+      hinted ?? rule.flatMap { ruleCell($0, scope: scope) } ?? slotCell(for: info.bundleID, scope: scope)
+    let base = scope.map { scope in focus.flatMap { $0.workspace == scope ? $0 : nil } ?? entryCell(of: scope)
+    }
+    let fallback = explicit == nil ? (base ?? focus).map { cellForNewWindow($0) } : nil
     guard let target = explicit ?? fallback else {
       return []
     }
@@ -238,10 +257,15 @@ extension State {
   }
 
   /// The OS already raised the window, so this returns no raises. A window of a hidden workspace
-  /// (focused with cmd-tab, for example) shows its workspace.
+  /// (focused with cmd-tab, for example) shows its workspace. In spaces mode only macOS shows a
+  /// Space, so a focus event for a window of a hidden workspace changes nothing.
   fileprivate mutating func focusWindow(_ window: WindowID) {
+    let ref = cell(of: window)
+    if hidesWithSpaces, let ref, !isActive(ref.workspace) {
+      return
+    }
     focusedWindow = window
-    guard let ref = cell(of: window), let index = workspaceIndex(ref.workspace) else {
+    guard let ref, let index = workspaceIndex(ref.workspace) else {
       return
     }
     update(ref) { $0.activate(window) }
@@ -412,6 +436,15 @@ extension State {
     }
   }
 
+  /// Removes every empty cell of the workspaces in `names` that is not the last cell of its workspace.
+  fileprivate mutating func removeEmptyCells(in names: Set<String>) {
+    for workspace in workspaces where names.contains(workspace.name) {
+      for cell in workspace.layout.cellIDs {
+        removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
+      }
+    }
+  }
+
   /// Removes `ref` when it is empty and not the last cell of its workspace. Its neighbours take its
   /// space. When it had focus, focus goes to a neighbour.
   fileprivate mutating func removeEmptyCell(_ ref: CellRef) {
@@ -466,8 +499,9 @@ extension State {
   }
 
   /// Raises the active window of every cell of the workspace, the entry cell last.
+  /// In spaces mode only macOS shows a Space, so this does nothing there.
   fileprivate mutating func activateWorkspace(_ name: String) -> [WindowID] {
-    guard let name = resolveWorkspace(name), let index = workspaceIndex(name),
+    guard !hidesWithSpaces, let name = resolveWorkspace(name), let index = workspaceIndex(name),
       displays[workspaces[index].display] != nil,
       let entry = entryCell(of: name)
     else {
@@ -481,16 +515,50 @@ extension State {
 
   /// The tab that takes the place of the sent window comes to the front.
   fileprivate mutating func moveToWorkspace(_ name: String) -> [WindowID] {
-    guard let name = resolveWorkspace(name), let source = focus, source.workspace != name,
-      let window = contents(of: source)?.active,
-      let target = entryCell(of: name)
+    guard let name = resolveWorkspace(name), let window = focus.flatMap(contents)?.active,
+      let source = move(window, toWorkspace: name)
     else {
       return []
+    }
+    return contents(of: source)?.active.map { [$0] } ?? []
+  }
+
+  /// Moves `window` to the entry cell of the workspace `name`, also when that workspace is hidden.
+  ///
+  /// - Returns: The cell the window left, or `nil` when nothing moved.
+  @discardableResult
+  private mutating func move(_ window: WindowID, toWorkspace name: String) -> CellRef? {
+    guard let source = cell(of: window), source.workspace != name, let target = entryCell(of: name) else {
+      return nil
     }
     collapse(source.workspace)
     update(source) { $0.remove(window) }
     update(target) { $0.append(window) }
-    return contents(of: source)?.active.map { [$0] } ?? []
+    return source
+  }
+
+  /// Applies what macOS shows. A display whose shown workspace changes moves focus to the entry
+  /// cell of the new workspace when focus was on that display or on no visible workspace.
+  fileprivate mutating func observeSpaces(shown: [DisplayID: String], moves: [WindowID: String]) {
+    for (window, name) in moves.sorted(by: { $0.key < $1.key }) {
+      move(window, toWorkspace: name)
+    }
+    let focusDisplay = focus.flatMap { ref in workspaceIndex(ref.workspace).map { workspaces[$0].display } }
+    for (display, name) in shown.sorted(by: { $0.key < $1.key }) {
+      guard displays[display] != nil, let index = workspaceIndex(name), workspaces[index].display == display,
+        activeWorkspaces[display] != name
+      else {
+        continue
+      }
+      activeWorkspaces[display] = name
+      if focusDisplay == display {
+        focus = entryCell(of: name)
+      }
+    }
+    if focus.map({ !isActive($0.workspace) || contents(of: $0) == nil }) ?? true {
+      let active = activeWorkspaces
+      focus = orderedDisplays.compactMap { active[$0.id] }.compactMap(entryCell).first
+    }
   }
 
   fileprivate mutating func moveToDisplay(_ offset: Int) -> [WindowID] {
@@ -703,9 +771,9 @@ extension State {
   }
 
   /// The first cell whose blueprint slot lists `bundleID`: the focused workspace first, then the
-  /// others in order, each in layout order.
-  private func slotCell(for bundleID: String) -> CellRef? {
-    let names = (focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)
+  /// others in order, each in layout order. With a `scope`, only that workspace.
+  private func slotCell(for bundleID: String, scope: String?) -> CellRef? {
+    let names = scope.map { [$0] } ?? (focus.map { [$0.workspace] } ?? []) + workspaces.map(\.name)
     for name in names {
       guard let index = workspaceIndex(name) else {
         continue
@@ -720,9 +788,13 @@ extension State {
   }
 
   /// Resolves a rule target to a cell. Without a workspace, the focused workspace is tried first.
-  private func ruleCell(_ target: RuleTarget) -> CellRef? {
+  /// With a `scope`, only that workspace, and the rule's workspace is ignored.
+  private func ruleCell(_ target: RuleTarget, scope: String?) -> CellRef? {
     guard case .cell(let workspace, let cell) = target else {
       return nil
+    }
+    if let scope {
+      return existing(CellRef(workspace: scope, cell: cell))
     }
     if let workspace {
       return existing(CellRef(workspace: workspace, cell: cell))
@@ -754,6 +826,9 @@ enum WindowPlacement: Equatable {
   case parked(CGRect, restore: CGRect)
   /// On a hidden workspace of a display with no safe parking corner.
   case minimized(restore: CGRect)
+  /// On a hidden workspace in spaces mode. macOS hides the window with its Space, so no effect
+  /// applies. A change back to `visible` writes the cell frame again.
+  case away
 
   var isMinimized: Bool {
     if case .minimized = self {
@@ -814,6 +889,12 @@ func scene(of state: State) -> Scene {
     }
   }
   for workspace in state.workspaces where !state.isActive(workspace.name) {
+    if state.hidesWithSpaces {
+      for window in workspace.cells.values.flatMap(\.windows) {
+        scene.windows[window] = .away
+      }
+      continue
+    }
     guard let display = state.displays[workspace.display], let frames = state.frames(of: workspace) else {
       continue
     }
@@ -851,10 +932,10 @@ func diff(_ old: Scene, _ new: Scene) -> [Effect] {
     let before = old.windows[window]
     let after = new.windows[window]!
     let wasMinimized = before?.isMinimized ?? false
-    guard before != after, !(wasMinimized && after.isMinimized) else {
+    guard before != after, !(wasMinimized && after.isMinimized), after != .away else {
       return []
     }
-    return (wasMinimized ? [.unminimize(window)] : []) + [placementEffect(window, after)]
+    return (wasMinimized ? [.unminimize(window)] : []) + [placementEffect(window, after)].compactMap { $0 }
   }
   let hides = old.headers.keys.sorted().compactMap { ref in
     new.headers[ref] == nil ? Effect.hideHeader(ref) : nil
@@ -865,11 +946,23 @@ func diff(_ old: Scene, _ new: Scene) -> [Effect] {
   return frames + hides + shows
 }
 
-private func placementEffect(_ window: WindowID, _ placement: WindowPlacement) -> Effect {
+private func placementEffect(_ window: WindowID, _ placement: WindowPlacement) -> Effect? {
   switch placement {
   case .visible(let frame): .setFrame(window, frame)
   case .parked(let frame, let restore): .park(window, frame, restore: restore)
   case .minimized(let restore): .minimize(window, restore: restore)
+  case .away: nil
+  }
+}
+
+/// The frame of each window of a visible workspace, as the screen shows it. The engine uses it to
+/// write a window to its cell again, also when no diff names the window.
+public func visibleFrames(of state: State) -> [WindowID: CGRect] {
+  scene(of: state).windows.compactMapValues { placement in
+    if case .visible(let frame) = placement {
+      return frame
+    }
+    return nil
   }
 }
 
@@ -879,7 +972,7 @@ extension Event {
   fileprivate var removesEmptiedCells: Bool {
     switch self {
     case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .fitCell,
-      .removeEmptyCells, .applyLayout:
+      .removeEmptyCells, .pruneEmptyCells, .applyLayout, .spacesObserved:
       false
     default:
       true
