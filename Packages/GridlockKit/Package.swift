@@ -10,12 +10,14 @@ let package = Package(
     .library(name: "GridlockCore", targets: ["GridlockCore"]),
     .library(name: "GridlockEngine", targets: ["GridlockEngine"]),
     .library(name: "GridlockHotkeys", targets: ["GridlockHotkeys"]),
+    .library(name: "GridlockIPC", targets: ["GridlockIPC"]),
   ],
   targets: [
     .target(name: "GridlockAX", path: "Sources/AX"),
     .target(name: "GridlockCore", path: "Sources/Core"),
     .target(name: "GridlockEngine", dependencies: ["GridlockCore", "GridlockAX"], path: "Sources/Engine"),
     .target(name: "GridlockHotkeys", dependencies: ["GridlockCore"], path: "Sources/Hotkeys"),
+    .target(name: "GridlockIPC", dependencies: ["GridlockCore"], path: "Sources/IPC"),
     .target(
       name: "GridlockConfig", dependencies: ["GridlockCore", "GridlockEngine", "GridlockHotkeys"],
       path: "Sources/Config"),
@@ -32,6 +34,8 @@ let package = Package(
       name: "GridlockEngineTests", dependencies: ["GridlockEngine", "GridlockCore", "GridlockAX"],
       path: "Tests/EngineTests"
     ),
+    .testTarget(
+      name: "GridlockIPCTests", dependencies: ["GridlockIPC", "GridlockCore"], path: "Tests/IPCTests"),
     .testTarget(
       name: "GridlockHotkeysTests", dependencies: ["GridlockHotkeys", "GridlockCore"],
       path: "Tests/HotkeysTests"
