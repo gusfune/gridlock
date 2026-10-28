@@ -39,6 +39,7 @@ final class HeaderOverlay {
   private static let tooltipDelay = Duration.milliseconds(500)
   /// How often visible windows are sampled again, so corner and cover colours follow the content.
   private static let resampleInterval: TimeInterval = 3
+  private static let borderWidth: CGFloat = 3
   private var panels: [CellRef: PanelSet] = [:]
   private let sampler = CornerSampler()
   private let styles = HeaderStyleStore()
@@ -50,6 +51,9 @@ final class HeaderOverlay {
   private var activeWindows: [CellRef: WindowID] = [:]
   private var reorderTask: Task<Void, Never>?
   private lazy var dropPanel = makeDropPanel()
+  private lazy var borderPanel = makeBorderPanel()
+  /// The window the focus border sits above, for `reorder`.
+  private var borderWindow: WindowID?
   /// The text in the drop preview, so the panel content is only rebuilt when it changes.
   private var dropLabel = ""
   private var dragMonitor: Any?
@@ -82,6 +86,7 @@ final class HeaderOverlay {
         return
       }
       dropPanel.contentView = dropView(label: dropLabel)
+      borderPanel.contentView = borderView()
       update()
     }
   }
@@ -108,6 +113,16 @@ final class HeaderOverlay {
   var showsWindowIDs = false {
     didSet {
       if showsWindowIDs != oldValue {
+        update()
+      }
+    }
+  }
+
+  /// Draws an accent outline around the focused cell: its header and its window or empty body.
+  var showsFocusBorder = false {
+    didSet {
+      if showsFocusBorder != oldValue {
+        borderPanel.contentView = borderView()
         update()
       }
     }
@@ -210,7 +225,23 @@ final class HeaderOverlay {
     for header in headers {
       show(header)
     }
+    showBorder(headers.first(where: \.isFocused))
     scheduleReorder()
+  }
+
+  /// Outlines `header` and its window, or hides the border. A window that still moves has no settled
+  /// frame, so the border waits for the next update.
+  private func showBorder(_ header: Header?) {
+    guard showsFocusBorder, let header, let body = header.windowFrame ?? header.bodyFrame else {
+      borderPanel.orderOut(nil)
+      borderWindow = nil
+      return
+    }
+    let outset = Self.borderWidth / 2 + 1
+    borderPanel.setFrame(
+      appKitFrame(header.frame.union(body).insetBy(dx: -outset, dy: -outset)), display: true)
+    borderWindow = header.activeWindow
+    order(borderPanel, above: borderWindow)
   }
 
   /// Orders every panel above its active window again after `settleDelay` and after the mouse
@@ -229,6 +260,9 @@ final class HeaderOverlay {
   }
 
   private func reorder() {
+    if borderPanel.isVisible {
+      order(borderPanel, above: borderWindow)
+    }
     for (ref, entry) in panels {
       order(entry.panel, above: activeWindows[ref])
       if entry.block.isVisible {
@@ -454,6 +488,22 @@ final class HeaderOverlay {
     panel.collectionBehavior = [.transient, .fullScreenNone]
     panel.contentView = dropView(label: "")
     return panel
+  }
+
+  /// A click-through panel at the level of normal windows, so windows in front of the focused cell
+  /// cover the outline.
+  private func makeBorderPanel() -> NSPanel {
+    let panel = makeWindowPanel()
+    panel.ignoresMouseEvents = true
+    panel.contentView = borderView()
+    return panel
+  }
+
+  private func borderView() -> NSView {
+    NSHostingView(
+      rootView: RoundedRectangle(cornerRadius: isRounded ? 10 : 0)
+        .strokeBorder(Color.accentColor, lineWidth: Self.borderWidth)
+        .accessibilityHidden(true))
   }
 
   private func dropView(label: String) -> NSView {

@@ -5,6 +5,7 @@ import GridlockConfig
 import GridlockCore
 import GridlockEngine
 import GridlockHotkeys
+import GridlockIPC
 
 /// Owns the status item, the engine, the window tracker, and the Space sentinels.
 ///
@@ -44,6 +45,8 @@ final class AppController: NSObject {
   private var welcome: WelcomeWindowController?
   private var settings: SettingsWindowController?
   private var blueprintWindow: BlueprintWindowController?
+  /// The control socket while it is on (`controlSocketKey`).
+  private var socket: SocketServer?
   /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
   private var isRecordingKeys = false
   /// Chords that another app held at the last registration.
@@ -76,6 +79,7 @@ final class AppController: NSObject {
     menu.delegate = self
     statusItem.menu = menu
     loader.load()
+    setControlSocket(UserDefaults.standard.bool(forKey: Self.controlSocketKey))
     loader.onChange = { [weak self] isChanged in self?.configChanged(isChanged) }
     loader.watch()
     sentinels.install()
@@ -217,6 +221,7 @@ final class AppController: NSObject {
     engine.onChange = { [weak self, weak overlay] in
       overlay?.update()
       self?.saveState()
+      self?.broadcastState()
     }
     engine.onHide = { [store] in store.saveHides($0) }
     engine.onReleaseFailed = { [store] record in
@@ -234,6 +239,7 @@ final class AppController: NSObject {
     overlay.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
+    overlay.showsFocusBorder = UserDefaults.standard.bool(forKey: Self.focusBorderKey)
     engine.start()
     startAudits()
     startHotkeys(config.keymap, engine: engine)
@@ -645,6 +651,14 @@ final class AppController: NSObject {
       restoreAllWindows()
       return
     }
+    run(command: text, engine: engine)
+  }
+
+  /// Runs a command text from the notification or the control socket.
+  ///
+  /// - Returns: `false` when the text is not a command.
+  @discardableResult
+  private func run(command text: String, engine: Engine) -> Bool {
     gridlockLog("command: \(text)")
     switch parseCommand(text) {
     case .event(let event)?:
@@ -653,6 +667,65 @@ final class AppController: NSObject {
       reloadConfig()
     case nil:
       gridlockLog("command: unknown \(text)")
+      return false
+    }
+    return true
+  }
+
+  // MARK: Control socket
+
+  /// The user defaults key of the control socket switch. Off by default.
+  private static let controlSocketKey = "controlSocketEnabled"
+  /// `~/Library/Application Support/Gridlock/gridlock.sock`. See docs/ipc.md.
+  static let socketURL = URL.homeDirectory.appending(
+    path: "Library/Application Support/Gridlock/gridlock.sock")
+
+  /// Starts or stops the control socket. A start failure leaves the switch off and logs the reason.
+  private func setControlSocket(_ isOn: Bool) {
+    socket?.stop()
+    socket = nil
+    UserDefaults.standard.set(isOn, forKey: Self.controlSocketKey)
+    guard isOn else {
+      return
+    }
+    let server = SocketServer(path: Self.socketURL.path()) { [weak self] in
+      self?.answer($0) ?? .failure(IPCFailure("Gridlock is quitting"))
+    }
+    do {
+      try FileManager.default.createDirectory(
+        at: Self.socketURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try server.start()
+      socket = server
+      gridlockLog("ipc: listening on \(server.path)")
+    } catch {
+      UserDefaults.standard.set(false, forKey: Self.controlSocketKey)
+      gridlockLog("ipc: socket not started: \(error)")
+    }
+  }
+
+  private func answer(_ request: IPCRequest) -> IPCResponse {
+    guard let engine, engine.isManaging else {
+      return .failure(IPCFailure("Gridlock does not manage windows now"))
+    }
+    switch request {
+    case .command(let text):
+      return run(command: text, engine: engine)
+        ? .success : .failure(IPCFailure("unknown command \"\(text)\""))
+    case .state:
+      return .state(snapshot(engine))
+    case .subscribe:
+      // The server answers subscriptions itself.
+      return .success
+    }
+  }
+
+  private func snapshot(_ engine: Engine) -> StateSnapshot {
+    StateSnapshot(engine.state) { engine.managedWindow($0)?.info }
+  }
+
+  private func broadcastState() {
+    if let socket, let engine, socket.clientCount > 0 {
+      socket.broadcast(snapshot(engine))
     }
   }
 
@@ -704,7 +777,9 @@ final class AppController: NSObject {
     let displays = state.orderedDisplays
     return displays.enumerated().flatMap { position, display -> [NSMenuItem] in
       let place = displays.count == 2 ? (position == 0 ? "Left" : "Right") : "Display \(position + 1)"
-      var items: [NSMenuItem] = [.separator(), label("\(place): \(screens[display.id] ?? "display")")]
+      var items: [NSMenuItem] = [
+        .separator(), withSymbol(label("\(place): \(screens[display.id] ?? "display")"), "display"),
+      ]
       if let licensed = engine.licensedDisplays, !licensed.contains(display.id) {
         return items + [label("  Pro: Gridlock Free manages the main display only")]
       }
@@ -719,6 +794,9 @@ final class AppController: NSObject {
           "Workspace \(workspace.name)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
           #selector(activateWorkspace(_:)))
         entry.representedObject = workspace.name
+        entry.image = NSImage(
+          systemSymbolName: workspace.name == visible ? "square.grid.2x2.fill" : "square.grid.2x2",
+          accessibilityDescription: nil)
         entry.state = workspace.name == visible ? .on : .off
         entry.indentationLevel = 1
         entry.isEnabled = !isPaused
@@ -731,7 +809,8 @@ final class AppController: NSObject {
         items.append(ratio)
       }
       if visible != nil, !isPaused {
-        let blueprints = item("Apply blueprint…", #selector(showBlueprints(_:)))
+        let blueprints = withSymbol(
+          item("Apply blueprint…", #selector(showBlueprints(_:))), "square.grid.3x3.square")
         blueprints.representedObject = BlueprintTarget(
           display: display.id, name: "\(place): \(screens[display.id] ?? "display")")
         blueprints.indentationLevel = 1
@@ -762,17 +841,48 @@ final class AppController: NSObject {
     else {
       return nil
     }
-    let entry = item("Manage \u{201C}\(app.localizedName ?? bundleID)\u{201D}", #selector(toggleManaged(_:)))
-    entry.representedObject = bundleID
-    entry.state = isManaged(bundleID) ? .on : .off
-    return entry
+    return toggleRow(
+      "Manage \u{201C}\(app.localizedName ?? bundleID)\u{201D}", symbol: "macwindow.badge.plus",
+      isOn: isManaged(bundleID)
+    ) { [weak self] in self?.apply(.manages(bundleID: bundleID, isOn: $0)) }
   }
 
-  @objc private func toggleManaged(_ sender: NSMenuItem) {
-    guard let bundleID = sender.representedObject as? String else {
-      return
+  /// The switch rows of the menu, in the OmniWM style: each one flips a setting and keeps the menu
+  /// open. They write through `apply`, the same path as the settings window.
+  private func toggleRows() -> [NSMenuItem] {
+    let values = settingsValues()
+    let rows: [(String, String, Bool, (Bool) -> SettingsCommand)] = [
+      ("Focus border", "square.dashed", values.showsFocusBorder, SettingsCommand.focusBorder),
+      (
+        "Fade unfocused tints", "circle.lefthalf.filled", values.fadesUnfocusedTints,
+        SettingsCommand.fadeTints
+      ),
+      ("Random tints", "paintpalette", values.hasRandomTints, SettingsCommand.randomTints),
+      ("Rounded corners", "square.on.square", values.isRounded, SettingsCommand.rounded),
+      ("Split browser tabs", "safari", values.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs),
+      (
+        "Control socket", "point.3.connected.trianglepath.dotted", values.isControlSocketOn,
+        SettingsCommand.controlSocket
+      ),
+    ]
+    return rows.map { title, symbol, isOn, command in
+      toggleRow(title, symbol: symbol, isOn: isOn) { [weak self] in self?.apply(command($0)) }
+    } + [manageAppItem()].compactMap { $0 }
+  }
+
+  /// "Scratchpad": shows or hides the scratchpad, with its window count. `nil` while it is empty.
+  private func scratchpadItem(_ engine: Engine) -> NSMenuItem? {
+    let count = engine.state.scratchpad.count
+    guard count > 0 else {
+      return nil
     }
-    setManaged(bundleID, isOn: !isManaged(bundleID))
+    let verb = engine.state.scratchpadDisplay == nil ? "Show" : "Hide"
+    let entry = item("\(verb) scratchpad (\(count))", #selector(toggleScratchpad))
+    return withSymbol(entry, "rectangle.inset.filled.on.rectangle")
+  }
+
+  @objc private func toggleScratchpad() {
+    engine?.send(.toggleScratchpad)
   }
 
   /// With `managed-apps` set, edits that list; otherwise edits `ignored-apps`.
@@ -808,7 +918,7 @@ final class AppController: NSObject {
     let current = choices.first { abs(ratios[0] - $0.1) < 0.01 }?.0 ?? String(format: "%.2f", ratios[0])
     let parent = NSMenuItem(title: "Split ratio: \(current)", action: nil, keyEquivalent: "")
     parent.submenu = submenu
-    return parent
+    return withSymbol(parent, "rectangle.split.2x1")
   }
 
   @objc private func setRatio(_ sender: NSMenuItem) {
@@ -847,6 +957,8 @@ final class AppController: NSObject {
 
   /// The user defaults key of debug mode. A debug aid, so it stays out of the TOML file.
   private static let debugKey = "showsWindowIDs"
+  /// The user defaults key of the focus border. A display preference, so it stays out of the TOML.
+  private static let focusBorderKey = "showsFocusBorder"
 
   // MARK: Settings window
 
@@ -867,6 +979,8 @@ final class AppController: NSObject {
       fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
       splitsBrowserTabs: applied.splitBrowserTabs,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
+      showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
+      isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(),
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
@@ -901,6 +1015,12 @@ final class AppController: NSObject {
     case .fadeTints(let isOn):
       overlay?.fadesUnfocusedTints = isOn
       gridlockLog("gridlock: fade unfocused tints \(isOn ? "on" : "off")")
+    case .focusBorder(let isOn):
+      UserDefaults.standard.set(isOn, forKey: Self.focusBorderKey)
+      overlay?.showsFocusBorder = isOn
+      gridlockLog("gridlock: focus border \(isOn ? "on" : "off")")
+    case .controlSocket(let isOn):
+      setControlSocket(isOn)
     case .showsWindowIDs(let isOn):
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
@@ -975,7 +1095,7 @@ final class AppController: NSObject {
       title: failing == 0 ? "Setup: all checks pass" : "Setup: \(failing) check(s) fail", action: nil,
       keyEquivalent: "")
     parent.submenu = submenu
-    return parent
+    return withSymbol(parent, failing == 0 ? "checkmark.shield" : "exclamationmark.shield")
   }
 
   @objc private func activateWorkspace(_ sender: NSMenuItem) {
@@ -1045,7 +1165,7 @@ final class AppController: NSObject {
     let parent = NSMenuItem(
       title: "Hidden by Gridlock before restart (\(leftovers.count))", action: nil, keyEquivalent: "")
     parent.submenu = submenu
-    return parent
+    return withSymbol(parent, "eye.slash")
   }
 
   @objc private func restoreLeftover(_ sender: NSMenuItem) {
@@ -1098,37 +1218,43 @@ extension AppController: NSMenuDelegate {
       menu.addItem(label(configNotice))
     }
     menu.addItem(setupItem())
+    menu.addItem(.separator())
+    for row in toggleRows() {
+      menu.addItem(row)
+    }
     if let engine, engine.isManaging {
       for entry in displaySections(engine) {
         menu.addItem(entry)
       }
     }
     menu.addItem(.separator())
-    if let manage = manageAppItem() {
-      menu.addItem(manage)
+    if let engine, engine.isManaging, let scratchpad = scratchpadItem(engine) {
+      menu.addItem(scratchpad)
     }
-    let settingsItem = item("Settings…", #selector(showSettings))
+    let settingsItem = withSymbol(item("Settings…", #selector(showSettings)), "gearshape")
     settingsItem.keyEquivalent = ","
     menu.addItem(settingsItem)
     menu.addItem(.separator())
     if engine?.isManaging == true {
-      let replace = item("Re-place all windows", #selector(replaceAllWindows))
+      let replace = withSymbol(
+        item("Re-place all windows", #selector(replaceAllWindows)), "arrow.triangle.2.circlepath")
       replace.toolTip = "Finds windows Gridlock lost and puts every managed window back in its cell"
       menu.addItem(replace)
     }
-    menu.addItem(item("Restore all windows", #selector(restoreAllWindows)))
+    menu.addItem(
+      withSymbol(item("Restore all windows", #selector(restoreAllWindows)), "arrow.uturn.backward"))
     if let hidden = hiddenItem() {
       menu.addItem(hidden)
     }
     menu.addItem(.separator())
     #if DEBUG
-      let editionItem = item("Debug: Pro edition", #selector(toggleEdition))
+      let editionItem = withSymbol(item("Debug: Pro edition", #selector(toggleEdition)), "ladybug")
       editionItem.state = edition == .pro ? .on : .off
       menu.addItem(editionItem)
     #endif
-    menu.addItem(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)))
-    menu.addItem(item("About Gridlock", #selector(showAbout)))
-    menu.addItem(item("Quit Gridlock", #selector(quit)))
+    menu.addItem(withSymbol(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)), "hand.wave"))
+    menu.addItem(withSymbol(item("About Gridlock", #selector(showAbout)), "info.circle"))
+    menu.addItem(withSymbol(item("Quit Gridlock", #selector(quit)), "power"))
   }
 }
 
@@ -1139,6 +1265,7 @@ extension AppController: NSApplicationDelegate {
       return
     }
     isTerminationReplied = true
+    socket?.stop()
     gridlockLog("gridlock: quit")
     NSApp.reply(toApplicationShouldTerminate: true)
   }
