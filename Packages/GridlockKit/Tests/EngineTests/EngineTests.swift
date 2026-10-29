@@ -837,3 +837,260 @@ struct LicensedDisplayTests {
 }
 
 private let chrome = "com.google.Chrome"
+
+// MARK: Spaces mode
+
+/// A Space driver that records requests. Tests change `current` and `windowSpaces` to act as macOS.
+@MainActor
+private final class FakeSpaces: SpaceDriver {
+  struct Request: Equatable {
+    let display: DisplayID
+    let index: Int
+  }
+
+  var displays: [DisplayID: SpaceLayout.Spaces]
+  var windowSpaces: [WindowID: SpaceID] = [:]
+  var shows: [Request] = []
+  var carries: [Request] = []
+  var cancels = 0
+  private var completions: [@MainActor @Sendable () -> Void] = []
+
+  init(_ displays: [DisplayID: SpaceLayout.Spaces]) {
+    self.displays = displays
+  }
+
+  func layout() -> SpaceLayout {
+    SpaceLayout(displays: displays)
+  }
+
+  func spaces(of windows: [WindowID]) -> [WindowID: SpaceID] {
+    windowSpaces.filter { windows.contains($0.key) }
+  }
+
+  func show(display: DisplayID, index: Int) {
+    shows.append(Request(display: display, index: index))
+  }
+
+  func carry(
+    _ window: WindowID, grab: CGPoint, display: DisplayID, index: Int,
+    completion: @escaping @MainActor @Sendable () -> Void
+  ) {
+    carries.append(Request(display: display, index: index))
+    completions.append(completion)
+  }
+
+  func cancelCarry() {
+    cancels += 1
+  }
+
+  /// Shows Space `space` on `display`, as a Ctrl-arrow does.
+  func switchTo(_ space: SpaceID, on display: DisplayID = "main") {
+    displays[display] = SpaceLayout.Spaces(user: displays[display]?.user ?? [], current: space)
+  }
+
+  /// Releases the mouse of the oldest carry.
+  func finishCarry() {
+    completions.removeFirst()()
+  }
+}
+
+/// `makeEngine` in spaces mode: Space 10 is `dev`, Space 11 is `mail`. Window 1 sits in `code`.
+@MainActor
+private func makeSpacesEngine() throws -> (Engine, FakeBackend, FakeSpaces) {
+  let (engine, backend) = try makeEngine()
+  let spaces = FakeSpaces(["main": SpaceLayout.Spaces(user: [10, 11], current: 10)])
+  engine.spaceDriver = spaces
+  engine.start()
+  spaces.windowSpaces[1] = 10
+  engine.windowAppeared(snapshot(1))
+  backend.flush()
+  backend.writes = []
+  backend.raises = []
+  return (engine, backend, spaces)
+}
+
+@MainActor
+@Suite("Engine: spaces mode")
+struct SpacesEngineTests {
+  @Test("activateWorkspace shows the Space and writes no frames")
+  func activate() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    engine.send(.activateWorkspace("mail"))
+    #expect(spaces.shows == [.init(display: "main", index: 1)])
+    #expect(engine.state.activeWorkspaces == ["main": "dev"])
+    #expect(backend.writes.isEmpty)
+  }
+
+  @Test("a Space switch shows its workspace and leaves the windows of the old Space alone")
+  func switchSpace() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    var shownCalls = 0
+    engine.onSpacesShown = { shownCalls += 1 }
+    spaces.switchTo(11)
+    engine.spacesChanged()
+    #expect(engine.state.activeWorkspaces == ["main": "mail"])
+    #expect(shownCalls == 1)
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
+    backend.flush()
+    #expect(backend.writes.isEmpty)
+    #expect(engine.scannedWorkspaces == ["dev", "mail"])
+  }
+
+  @Test("a new window on the shown Space goes to its workspace, and one with no Space waits")
+  func adoption() throws {
+    let (engine, _, spaces) = try makeSpacesEngine()
+    spaces.switchTo(11)
+    engine.spacesChanged()
+    spaces.windowSpaces[2] = 11
+    engine.windowAppeared(snapshot(2))
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.cell(of: 2) == CellRef(workspace: "mail", cell: "inbox"))
+    #expect(engine.state.cell(of: 3) == nil)
+  }
+
+  @Test("a Space with no workspace pauses the display, and the return writes the cells again")
+  func unmapped() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    spaces.switchTo(99)
+    engine.spacesChanged()
+    #expect(engine.suspendedDisplays == ["main"])
+    engine.windowMoved(1, report: moved(elsewhere), cursor: nil)
+    #expect(backend.writes.isEmpty)
+    spaces.switchTo(10)
+    engine.spacesChanged()
+    #expect(engine.suspendedDisplays.isEmpty)
+    #expect(backend.writes == [WindowWrite(id: 1, frame: codeWindow)])
+  }
+
+  @Test("a Mission Control move puts the window in the workspace of its new Space")
+  func missionControlMove() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    spaces.windowSpaces[1] = 11
+    engine.audit()
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "mail", cell: "inbox"))
+    #expect(backend.writes.isEmpty)
+  }
+
+  @Test("a focus event for a window on a hidden Space changes nothing")
+  func staleFocus() throws {
+    let (engine, _, spaces) = try makeSpacesEngine()
+    spaces.switchTo(11)
+    engine.spacesChanged()
+    let focus = engine.state.focus
+    engine.windowFocused(snapshot(1, frame: codeWindow))
+    #expect(engine.state.focus == focus)
+    #expect(engine.state.activeWorkspaces == ["main": "mail"])
+  }
+
+  @Test("a window on another Space at the same frame is not a native tab")
+  func notNativeTab() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    spaces.switchTo(11)
+    engine.spacesChanged()
+    backend.offscreen = [1]
+    spaces.windowSpaces[2] = 11
+    engine.windowAppeared(snapshot(2, frame: codeWindow))
+    #expect(engine.state.cell(of: 1) == code)
+    #expect(engine.state.cell(of: 2)?.workspace == "mail")
+  }
+
+  @Test("send to workspace carries the window; it lands in the entry cell and takes focus")
+  func carry() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    engine.send(.moveToWorkspace("mail"))
+    #expect(spaces.carries == [.init(display: "main", index: 1)])
+    #expect(engine.state.cell(of: 1) == code)
+    spaces.windowSpaces[1] = 11
+    spaces.switchTo(11)
+    // A Space notification during the carry does not write the carried window.
+    engine.spacesChanged()
+    #expect(backend.writes.isEmpty)
+    spaces.finishCarry()
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "mail", cell: "inbox"))
+    #expect(backend.writes == [WindowWrite(id: 1, frame: CGRect(x: 8, y: 32, width: 984, height: 560))])
+    #expect(backend.focused == [1])
+  }
+
+  @Test("a failed carry keeps the window in its cell and does not focus it")
+  func failedCarry() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    engine.send(.moveToWorkspace("mail"))
+    spaces.finishCarry()
+    #expect(engine.state.cell(of: 1) == code)
+    #expect(backend.focused.isEmpty)
+    #expect(backend.writes == [WindowWrite(id: 1, frame: codeWindow)])
+  }
+
+  @Test("a carry timeout releases the mouse before the move ends, and a late release changes nothing")
+  func carryTimeout() async throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    engine.transactionStepTimeout = .milliseconds(10)
+    engine.send(.moveToWorkspace("mail"))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(spaces.cancels == 1)
+    spaces.windowSpaces[1] = 11
+    spaces.finishCarry()
+    #expect(engine.state.cell(of: 1) == code)
+    #expect(backend.focused.isEmpty)
+    engine.send(.moveToWorkspace("mail"))
+    #expect(spaces.carries.count == 2)
+  }
+}
+
+/// Two displays in spaces mode: `dev` on `main` (Space 10), `side` on `right` (Space 20).
+@MainActor
+private func makeTransferEngine() throws -> (Engine, FakeBackend, FakeSpaces) {
+  let state = State(
+    settings: FrameSettings(gap: 8, headerHeight: 24),
+    displays: [
+      Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600)),
+      Display(id: "right", frame: CGRect(x: 1000, y: 0, width: 1000, height: 600)),
+    ],
+    workspaces: [
+      Workspace(name: "dev", display: "main", layout: try parseLayout("h(cell:code, cell:chat)")),
+      Workspace(name: "side", display: "right", layout: try parseLayout("cell:wide")),
+    ],
+    rules: [])
+  let backend = FakeBackend()
+  let engine = Engine(state: state, backend: backend)
+  let spaces = FakeSpaces([
+    "main": SpaceLayout.Spaces(user: [10], current: 10),
+    "right": SpaceLayout.Spaces(user: [20], current: 20),
+  ])
+  engine.spaceDriver = spaces
+  engine.start()
+  spaces.windowSpaces[1] = 10
+  engine.windowAppeared(snapshot(1))
+  backend.flush()
+  backend.writes = []
+  backend.focused = []
+  return (engine, backend, spaces)
+}
+
+private let wideWindow = CGRect(x: 1008, y: 32, width: 984, height: 560)
+
+@MainActor
+@Suite("Engine: Space transfers")
+struct SpaceTransferTests {
+  @Test("moveToDisplay writes onto the other display and focuses after the Space check")
+  func transfer() throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    engine.send(.moveToDisplay(1))
+    #expect(backend.writes == [WindowWrite(id: 1, frame: wideWindow)])
+    #expect(backend.focused.isEmpty)
+    spaces.windowSpaces[1] = 20
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == CellRef(workspace: "side", cell: "wide"))
+    #expect(backend.focused == [1])
+  }
+
+  @Test("a transfer that leaves the window on its old Space puts it back in that workspace")
+  func failedTransfer() throws {
+    let (engine, backend, _) = try makeTransferEngine()
+    engine.send(.moveToDisplay(1))
+    backend.flush()
+    #expect(engine.state.cell(of: 1)?.workspace == "dev")
+    #expect(backend.focused.isEmpty)
+    #expect(backend.writes.last?.frame == CGRect(x: 8, y: 32, width: 984, height: 560))
+  }
+}

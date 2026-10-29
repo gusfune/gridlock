@@ -17,13 +17,23 @@ public struct WorkspaceConfig: Sendable, Equatable {
   public let layout: Layout
 }
 
+/// How Gridlock hides the workspaces that do not show (PLAN.md "Native Spaces").
+public enum WorkspacesMode: String, Sendable, Equatable {
+  /// Workspace N of a display is macOS Space N of that display. macOS hides the other Spaces.
+  case spaces
+  /// All workspaces share one Space. Gridlock parks the windows of hidden workspaces.
+  case parked
+}
+
 /// A valid config. `parseConfig` is the only way to make one, so every value is checked.
 public struct Config: Sendable, Equatable {
   public let settings: FrameSettings
   /// The layout of generated workspaces.
   public let layout: Layout
-  /// Generated workspaces per display, used when `workspaces` is empty.
+  /// Generated workspaces per display, used when `workspaces` is empty, in parked mode.
   public let workspacesPerDisplay: Int
+  /// How hidden workspaces hide. A change takes effect at the next start.
+  public let workspacesMode: WorkspacesMode
   /// The `[[workspace]]` tables. Empty means generated workspaces named `1`, `2`, and so on.
   public let workspaces: [WorkspaceConfig]
   public let rules: [Rule]
@@ -97,6 +107,10 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   let splitBrowserTabs = try top.bool("split-browser-tabs") ?? true
   let layout = try top.layout("layout") ?? defaultLayout
   let perDisplay = try top.integer("workspaces-per-display", default: 3, range: 1...9)
+  let modeText = try top.string("workspaces") ?? WorkspacesMode.spaces.rawValue
+  guard let workspacesMode = WorkspacesMode(rawValue: modeText) else {
+    throw top.failure("workspaces must be \"spaces\" or \"parked\", not \"\(modeText)\"")
+  }
   let managedApps = try top.strings("managed-apps")
   let ignoredApps = try top.strings("ignored-apps") ?? []
   let keys = try top.stringTable("keys")
@@ -149,7 +163,8 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
 
   return Config(
     settings: FrameSettings(gap: gap, headerHeight: headerHeight), layout: layout,
-    workspacesPerDisplay: perDisplay, workspaces: workspaces, rules: rules, keymap: keymap,
+    workspacesPerDisplay: perDisplay, workspacesMode: workspacesMode, workspaces: workspaces, rules: rules,
+    keymap: keymap,
     keyOverrides: keys,
     managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners,
     cornerFill: cornerFill,

@@ -214,6 +214,10 @@ public struct State: Sendable {
   public internal(set) var scratchpadDisplay: DisplayID?
   /// The display that showed the scratchpad last. Hidden scratchpad windows park there.
   public internal(set) var scratchpadHome: DisplayID?
+  /// `true` in spaces mode: each workspace is a macOS Space, and macOS hides the other Spaces. Hidden
+  /// workspaces then get no park or minimize effects, and only `.spacesObserved` changes
+  /// `activeWorkspaces`.
+  public var hidesWithSpaces = false
 
   /// Activates the first workspace of each display and focuses the first cell of the first one.
   public init(settings: FrameSettings, displays: [Display], workspaces: [Workspace], rules: [Rule]) {
@@ -237,14 +241,14 @@ public struct State: Sendable {
 
   /// The workspace named `name`. A number with no workspace of that name picks the workspace at that
   /// position (from 1), so `workspace:2` works with named workspaces too.
-  func resolveWorkspace(_ name: String) -> String? {
+  public func resolveWorkspace(_ name: String) -> String? {
     if workspaceIndex(name) != nil {
       return name
     }
     return Int(name).flatMap { workspaces.indices.contains($0 - 1) ? workspaces[$0 - 1].name : nil }
   }
 
-  func isActive(_ workspace: String) -> Bool {
+  public func isActive(_ workspace: String) -> Bool {
     activeWorkspaces.values.contains(workspace)
   }
 

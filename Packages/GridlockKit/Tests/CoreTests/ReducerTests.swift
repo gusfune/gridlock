@@ -845,3 +845,78 @@ extension ReducerTests {
     #expect(mailEffects.last == .raise(3))
   }
 }
+
+/// `makeState` in spaces mode, with window 1 in `code` and window 2 (Mail) in `inbox`.
+private func makeSpacesState() throws -> State {
+  var state = try makeState()
+  state.hidesWithSpaces = true
+  return run(state, [.windowAppeared(window(1)), .windowAppeared(window(2, app: "com.apple.mail"))]).0
+}
+
+@Suite("reduce: spaces mode")
+struct SpacesModeReducerTests {
+  @Test("a hidden workspace gets no park or minimize effects")
+  func noParking() throws {
+    let state = try makeSpacesState()
+    #expect(state.cell(of: 2) == inbox)
+    let effects = reduce(try makeSpacesState(), .windowAppeared(window(3, app: "com.apple.mail"))).1
+    #expect(!effects.contains { if case .park = $0 { true } else { false } })
+    #expect(!effects.contains { if case .minimize = $0 { true } else { false } })
+    #expect(!effects.contains { if case .setFrame(2, _) = $0 { true } else { false } })
+  }
+
+  @Test("activateWorkspace and focus on a hidden window change nothing; only macOS shows a Space")
+  func onlySpacesShow() throws {
+    let state = try makeSpacesState()
+    #expect(reduce(state, .activateWorkspace("mail")).0.activeWorkspaces == ["main": "dev"])
+    let focused = reduce(state, .windowFocused(2)).0
+    #expect(focused.activeWorkspaces == ["main": "dev"] && focused.focus == state.focus)
+  }
+
+  @Test("spacesObserved shows a workspace, writes its windows, and raises nothing")
+  func observed() throws {
+    let (state, effects) = reduce(try makeSpacesState(), .spacesObserved(shown: ["main": "mail"], moves: [:]))
+    #expect(state.activeWorkspaces == ["main": "mail"])
+    #expect(state.focus == inbox)
+    #expect(effects.contains(.setFrame(2, inboxWindow)))
+    #expect(!effects.contains { if case .raise = $0 { true } else { false } })
+    #expect(!effects.contains { if case .setFrame(1, _) = $0 { true } else { false } })
+  }
+
+  @Test("spacesObserved moves a window to the entry cell of a hidden workspace")
+  func movesToHidden() throws {
+    let (state, effects) = reduce(try makeSpacesState(), .spacesObserved(shown: [:], moves: [1: "mail"]))
+    #expect(state.cell(of: 1) == inbox)
+    #expect(state.activeWorkspaces == ["main": "dev"])
+    #expect(!effects.contains { if case .setFrame(1, _) = $0 { true } else { false } })
+  }
+
+  @Test("a Space switch and moves in one event give only the final effects")
+  func finalOnly() throws {
+    let (state, effects) = reduce(
+      try makeSpacesState(), .spacesObserved(shown: ["main": "mail"], moves: [2: "dev"]))
+    #expect(state.cell(of: 2) == code)
+    #expect(state.activeWorkspaces == ["main": "mail"])
+    #expect(effects.filter { if case .setFrame = $0 { true } else { false } }.isEmpty)
+  }
+
+  @Test(
+    "a scoped new window ignores a rule's workspace and uses its cell, and a foreign hint uses its position")
+  func scopedPlacement() throws {
+    var state = try makeState()
+    state.hidesWithSpaces = true
+    state = reduce(state, .windowAppeared(window(1, app: "com.apple.mail"), workspace: "dev")).0
+    #expect(state.cell(of: 1)?.workspace == "dev")
+    let hint = RestoreTarget(cell: inbox, center: CGPoint(x: 700, y: 100))
+    state = reduce(state, .windowAppeared(window(2), restoreHint: hint, workspace: "dev")).0
+    #expect(state.cell(of: 2) == chat)
+  }
+
+  @Test("pruneEmptyCells touches only the named workspaces")
+  func prune() throws {
+    var state = try makeState()
+    state = run(state, [.split(.horizontal, movesWindow: false)]).0
+    let cells = state.workspaces.map(\.layout.cellIDs.count)
+    #expect(reduce(state, .pruneEmptyCells(["mail"])).0.workspaces.map(\.layout.cellIDs.count) == cells)
+  }
+}

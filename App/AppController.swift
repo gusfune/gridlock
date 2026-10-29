@@ -7,7 +7,7 @@ import GridlockEngine
 import GridlockHotkeys
 import GridlockIPC
 
-/// Owns the status item, the engine, the window tracker, and the Space sentinels.
+/// Owns the status item, the engine, the window tracker, and the Space sentinels or the Space control.
 ///
 /// The config comes from `~/.config/gridlock/gridlock.toml` (`ConfigLoader`), and Gridlock reloads
 /// it on save. `Gridlock --restore` brings back every window that Gridlock hid, then exits.
@@ -39,6 +39,9 @@ final class AppController: NSObject {
   private var terminationSignal: DispatchSourceSignal?
   private var isTerminationReplied = false
   private var engine: Engine?
+  /// Set in spaces mode: macOS Spaces show the workspaces. `nil` in parked mode and after a
+  /// fallback, where the sentinels pause the displays that show another Space.
+  private var spaceControl: SpaceControl?
   private var tracker: WindowTracker?
   private var overlay: HeaderOverlay?
   private var hotkeys: HotkeyCenter?
@@ -189,7 +192,14 @@ final class AppController: NSObject {
       isTrusted = isAccessibilityTrusted(prompt: false)
     }
     status = "Starting"
-    for check in runSetupChecks(displays: currentDisplays(), cornerFill: applied.cornerFill)
+    if loader.config.workspacesMode == .spaces {
+      spaceControl = SpaceControl.make(log: gridlockLog)
+      if spaceControl == nil {
+        gridlockLog("spaces: falling back to parked workspaces")
+      }
+    }
+    for check in runSetupChecks(
+      displays: currentDisplays(), cornerFill: applied.cornerFill, spaces: spacesCheck())
     where !check.isPassing {
       gridlockLog("setup: \(check.title) fails: \(check.advice)")
     }
@@ -208,8 +218,9 @@ final class AppController: NSObject {
     logDropped(plan)
     var state = State(
       settings: config.settings, displays: displays, workspaces: plan.workspaces, rules: config.rules)
-    // The saved list ends with the focused workspace, so focus lands there.
-    for name in setup.activeWorkspaces {
+    // The saved list ends with the focused workspace, so focus lands there. In spaces mode the
+    // native Spaces decide instead, in `Engine.start`.
+    for name in setup.activeWorkspaces where spaceControl == nil {
       state = reduce(state, .activateWorkspace(name)).0
     }
     let backend = AXWindowBackend()
@@ -232,6 +243,16 @@ final class AppController: NSObject {
     }
     engine.setLicensedDisplays(licensedDisplays(displays)) {}
     engine.restoreHint = { [store] in store.takeHint(for: $0, order: $1) }
+    engine.spaceDriver = spaceControl
+    logSpaceScopedRules(config)
+    // AX lists only the windows of the shown Spaces, so a Space's windows join on its first visit.
+    engine.onSpacesShown = { [weak self] in self?.rescanManagedApps() }
+    engine.onSpaceCountsChanged = { [weak self] _ in
+      guard let self else {
+        return
+      }
+      self.applyConfig(self.applied)
+    }
     self.engine = engine
     self.tracker = tracker
     self.overlay = overlay
@@ -255,7 +276,12 @@ final class AppController: NSObject {
       guard let self else {
         return
       }
-      self.engine?.send(.removeEmptyCells)
+      if let engine = self.engine, engine.spaceDriver != nil {
+        // A workspace whose Space has not shown yet keeps its cells: its windows are not found yet.
+        engine.send(.pruneEmptyCells(engine.scannedWorkspaces))
+      } else {
+        self.engine?.send(.removeEmptyCells)
+      }
       self.isAwaitingEmptyCells = false
       if let blueprint = self.pendingBlueprint {
         self.pendingBlueprint = nil
@@ -337,6 +363,9 @@ final class AppController: NSObject {
     guard isChanged else {
       return
     }
+    if loader.config.workspacesMode != applied.workspacesMode {
+      gridlockLog("config: restart Gridlock to change workspaces mode")
+    }
     applyConfig(loader.config)
   }
 
@@ -359,6 +388,7 @@ final class AppController: NSObject {
     overlay?.isRounded = config.roundedCorners
     overlay?.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
+    logSpaceScopedRules(config)
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
     refreshSettings()
@@ -398,7 +428,9 @@ final class AppController: NSObject {
       return planWorkspaces(config, displays: displays, overrides: live, edition: .free)
     }
     let merged = store.gatedOverrides.merging(overrides) { _, live in live }
-    let plan = planWorkspaces(config, displays: displays, overrides: merged, edition: .pro)
+    let plan = planWorkspaces(
+      config, displays: displays, overrides: merged, edition: .pro, spaceCounts: spaceControl?.layout().counts
+    )
     store.consumeArchived(plan.consumedOverrides)
     return plan
   }
@@ -526,6 +558,10 @@ final class AppController: NSObject {
   // MARK: Notifications
 
   @objc private func spaceChanged() {
+    guard spaceControl == nil else {
+      engine?.spacesChanged()
+      return
+    }
     for (display, isSuspended) in sentinels.suspendedDisplays() {
       engine?.setSuspended(display, isSuspended)
     }
@@ -579,7 +615,7 @@ final class AppController: NSObject {
     let next = (engine.state.workspaces.compactMap { Int($0.name) }.max() ?? 0) + 1
     let added = addedWorkspaces(
       applied, displays: displays.filter { !homes.contains($0.id) }, startingAt: next,
-      overrides: store.gatedOverrides, edition: .pro)
+      overrides: store.gatedOverrides, edition: .pro, spaceCounts: spaceControl?.layout().counts)
     store.consumeArchived(added.consumedOverrides)
     gridlockLog("gridlock: \(displays.count) display(s), \(added.workspaces.count) new workspace(s)")
     engine.send(.displaysChanged(displays, added: added.workspaces))
@@ -785,13 +821,20 @@ final class AppController: NSObject {
       }
       let isPaused = engine.suspendedDisplays.contains(display.id)
       if isPaused {
-        items.append(label("  Paused: another macOS Space is showing here"))
+        items.append(
+          label(
+            spaceControl == nil
+              ? "  Paused: another macOS Space is showing here" : "  Paused: this Space has no workspace"))
       }
+      let spaceCount = engine.spaceLayout?.displays[display.id]?.user.count
       let visible = state.activeWorkspaces[display.id]
-      for workspace in state.workspaces where workspace.display == display.id {
+      for (position, workspace) in state.workspaces.filter({ $0.display == display.id }).enumerated() {
         let apps = appNames(in: workspace, engine: engine)
+        let space =
+          spaceCount.map { position < $0 ? " · Space \(position + 1)" : " · Add a Space in Mission Control" }
+          ?? ""
         let entry = item(
-          "Workspace \(workspace.name)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
+          "Workspace \(workspace.name)\(space)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
           #selector(activateWorkspace(_:)))
         entry.representedObject = workspace.name
         entry.image = NSImage(
@@ -1078,7 +1121,8 @@ final class AppController: NSObject {
 
   /// "Setup": the onboarding checks. A failing check opens its System Settings pane.
   private func setupItem() -> NSMenuItem {
-    let checks = runSetupChecks(displays: currentDisplays(), cornerFill: applied.cornerFill)
+    let checks = runSetupChecks(
+      displays: currentDisplays(), cornerFill: applied.cornerFill, spaces: spacesCheck())
     let failing = checks.filter { !$0.isPassing }.count
     let submenu = NSMenu()
     for check in checks {
@@ -1119,10 +1163,44 @@ final class AppController: NSObject {
   /// Finds managed windows that the engine lost, then writes every managed window to its cell again.
   @objc private func replaceAllWindows() {
     gridlockLog("gridlock: re-place all windows")
+    rescanManagedApps()
+    engine?.replaceAll()
+  }
+
+  /// Spaces mode ignores a rule's `workspace`: a move to another workspace would switch the user's
+  /// Space when the window opens. One log line per rule.
+  private func logSpaceScopedRules(_ config: Config) {
+    guard spaceControl != nil else {
+      return
+    }
+    for rule in config.rules {
+      if case .cell(let workspace?, _) = rule.target {
+        gridlockLog("config: rule for \(rule.app) ignores workspace \(workspace) in spaces mode")
+      }
+    }
+  }
+
+  /// Finds the windows of the managed apps that the engine does not know yet.
+  private func rescanManagedApps() {
     for app in runningApps() where isManaged(app.bundleIdentifier ?? "") {
       tracker?.rescan(app)
     }
-    engine?.replaceAll()
+  }
+
+  /// The inputs of the spaces-mode setup checks, or `nil` in parked mode.
+  private func spacesCheck() -> SpacesCheck? {
+    guard let spaceControl else {
+      return nil
+    }
+    let layout = spaceControl.layout()
+    let missing = engine.map { engine in
+      engine.state.orderedDisplays.flatMap { display in
+        engine.state.workspaces.filter { $0.display == display.id }.dropFirst(
+          layout.displays[display.id]?.user.count ?? 0
+        ).map(\.name)
+      }
+    }
+    return SpacesCheck(hasShortcuts: hasSpaceShortcuts(), workspacesWithoutSpace: missing ?? [])
   }
 
   /// Brings back every hidden window and turns management off until the next launch.

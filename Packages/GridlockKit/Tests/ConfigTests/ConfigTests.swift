@@ -486,3 +486,36 @@ struct KeysEditTests {
     #expect(throws: ConfigError.self) { try editingKeys("gap = \"x\"\n") { $0 } }
   }
 }
+
+@Suite("Workspaces mode")
+struct WorkspacesModeTests {
+  let left = Display(id: "L", frame: CGRect(x: -100, y: 0, width: 100, height: 100))
+  let main = Display(id: "M", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+
+  @Test("defaults to spaces, reads parked, and rejects other values")
+  func parse() throws {
+    #expect(try parseConfig("").workspacesMode == .spaces)
+    #expect(try parseConfig("workspaces = \"parked\"").workspacesMode == .parked)
+    #expect(throws: ConfigError.self) { try parseConfig("workspaces = \"tiled\"") }
+  }
+
+  @Test("Space counts set the generated workspaces per display, and tables keep their names")
+  func counts() throws {
+    let config = try parseConfig("workspaces-per-display = 2")
+    let plan = planWorkspaces(
+      config, displays: [main, left], overrides: [:], edition: .pro, spaceCounts: ["M": 3, "L": 1])
+    #expect(plan.workspaces.map(\.name) == ["1", "2", "3", "4"])
+    #expect(plan.workspaces.map(\.display) == ["M", "M", "M", "L"])
+    let noSpaces = planWorkspaces(config, displays: [main], overrides: [:], edition: .pro, spaceCounts: [:])
+    #expect(noSpaces.workspaces.map(\.name) == ["1"])
+    let tables = try parseConfig(
+      """
+      [[workspace]]
+      name = "dev"
+      [[workspace]]
+      name = "mail"
+      """)
+    let named = planWorkspaces(tables, displays: [main], overrides: [:], edition: .pro, spaceCounts: ["M": 1])
+    #expect(named.workspaces.map(\.name) == ["dev", "mail"])
+  }
+}

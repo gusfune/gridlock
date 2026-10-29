@@ -1,16 +1,20 @@
 .PHONY: generate build run test integration format release
 
 APP := .build/xcode/Build/Products/Debug/Gridlock.app
+# Every build also replaces this copy, so the latest build is always in Applications.
+INSTALLED := /Applications/Gridlock.app
 
 generate:
 	xcodegen generate --quiet
 
 build: generate
 	xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Debug -derivedDataPath .build/xcode -quiet build
+	rm -rf $(INSTALLED)
+	ditto $(APP) $(INSTALLED)
 
 run: build
 	-pkill -x Gridlock
-	open $(APP)
+	open $(INSTALLED)
 
 test:
 	cd Packages/GridlockKit && swift test
