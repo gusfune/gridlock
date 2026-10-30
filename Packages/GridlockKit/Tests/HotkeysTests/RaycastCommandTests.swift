@@ -30,7 +30,7 @@ struct RaycastCommandTests {
   @Test("every Raycast command parses")
   func parses() throws {
     let commands = try Self.extensionCommands()
-    #expect(commands.count == 26)
+    #expect(commands.count == 28)
     for (file, command) in commands {
       #expect(parseCommand(command) != nil, "\(file) sends \(command)")
     }

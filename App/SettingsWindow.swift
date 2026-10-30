@@ -16,6 +16,9 @@ struct SettingsValues: Equatable {
   var fadesUnfocusedTints = false
   var splitsBrowserTabs = true
   var showsWindowIDs = false
+  var showsFocusBorder = false
+  var isControlSocketOn = false
+  var socketPath = ""
   /// The `managed-apps` list. When it is set, Gridlock manages only these apps.
   var managedApps: [String]?
   /// The `ignored-apps` list. It applies only when `managedApps` is `nil`.
@@ -47,6 +50,8 @@ enum SettingsCommand {
   case fadeTints(Bool)
   case splitsBrowserTabs(Bool)
   case showsWindowIDs(Bool)
+  case focusBorder(Bool)
+  case controlSocket(Bool)
   /// Turns management of one app on or off.
   case manages(bundleID: String, isOn: Bool)
   /// Binds `command` to `chord` only. `nil` unbinds it. `replacing` is the command that the user
@@ -253,6 +258,10 @@ private struct AppearanceTab: View {
       }
       Section {
         Toggle("Rounded corners", isOn: binding(model, \.isRounded, SettingsCommand.rounded))
+        Toggle(isOn: binding(model, \.showsFocusBorder, SettingsCommand.focusBorder)) {
+          Text("Focus border")
+          Text("Outlines the focused cell in the accent colour.")
+        }
         Toggle(isOn: binding(model, \.fillsCorners, SettingsCommand.fillsCorners)) {
           Text("Fill window corners")
           Text("Puts the window colour behind its rounded corners. Needs Screen Recording.")
@@ -283,6 +292,15 @@ private struct BehaviourTab: View {
         Toggle(isOn: binding(model, \.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs)) {
           Text("Split moves only the active browser tab")
           Text("Off: a split moves the whole browser window.")
+        }
+        Toggle(isOn: binding(model, \.isControlSocketOn, SettingsCommand.controlSocket)) {
+          Text("Control socket")
+          Text("Lets scripts and the Raycast Find Window command read the layout and run commands.")
+        }
+        if model.values.isControlSocketOn {
+          LabeledContent("Socket") {
+            Text(model.values.socketPath).textSelection(.enabled).font(.caption.monospaced())
+          }
         }
       }
       Section {

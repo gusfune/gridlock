@@ -76,6 +76,15 @@ public enum Event: Sendable, Hashable {
   case displaysChanged([Display], added: [Workspace])
   /// Floats the focused window, or puts a floating focused window back as a tab of the focused cell.
   case toggleFloat
+  /// Shows the hidden scratchpad on the focused display. A shown scratchpad without focus comes to
+  /// the front. A shown scratchpad with focus hides.
+  case toggleScratchpad
+  /// Focuses `window` wherever it is: a hidden workspace shows, the cell selects its tab, and a
+  /// hidden scratchpad shows.
+  case focusWindow(WindowID)
+  /// Moves the focused window to the hidden scratchpad. A scratchpad window goes back as a tab of
+  /// the focused cell.
+  case moveToScratchpad
   /// The config changed (hot reload). `workspaces` replace the current ones and come with empty
   /// cells. Windows keep their cell when the workspace and cell still exist. Otherwise they move as
   /// tabs to the cell closest to where their cell was, in the same workspace, or in the first
@@ -134,6 +143,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
   case .windowReplaced(let old, let new):
     if let ref = next.cell(of: old), next.cell(of: new) == nil {
       next.update(ref) { $0.replace(old, with: new) }
+    } else if let index = next.scratchpad.firstIndex(of: old), !next.scratchpad.contains(new) {
+      next.scratchpad[index] = new
     }
   case .focus(let ref):
     raises = next.focusCell(ref)
@@ -181,6 +192,12 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     next.displaysChanged(displays, added: added)
   case .toggleFloat:
     raises = next.toggleFloat()
+  case .toggleScratchpad:
+    raises = next.toggleScratchpad()
+  case .moveToScratchpad:
+    raises = next.moveToScratchpad()
+  case .focusWindow(let window):
+    raises = next.focusAnyWindow(window)
   case .reconfigure(let settings, let workspaces, let rules, let placements):
     next.reconfigure(settings, workspaces: workspaces, rules: rules, placements: placements)
   case .applyLayout(let workspace, let layout, let slots, let placements):
@@ -209,7 +226,7 @@ extension State {
   fileprivate mutating func place(_ info: WindowInfo, restoreHint: RestoreTarget?, scope: String?)
     -> [WindowID]
   {
-    guard info.isManageable, cell(of: info.id) == nil else {
+    guard info.isManageable, cell(of: info.id) == nil, !scratchpad.contains(info.id) else {
       return []
     }
     let rule = matchRule(rules, bundleID: info.bundleID, title: info.title)
@@ -220,6 +237,10 @@ extension State {
       return cell ?? hint.center.flatMap { closestCell(in: workspace, to: $0) }
     }
     if hinted == nil, rule == .float {
+      return []
+    }
+    if hinted == nil, rule == .scratchpad {
+      scratchpad.append(info.id)
       return []
     }
     let explicit =
@@ -238,6 +259,7 @@ extension State {
   }
 
   fileprivate mutating func removeWindow(_ window: WindowID) -> [WindowID] {
+    removeFromScratchpad(window)
     guard let ref = cell(of: window), let before = contents(of: ref) else {
       floating.remove(window)
       if focusedWindow == window {
@@ -265,6 +287,9 @@ extension State {
       return
     }
     focusedWindow = window
+    if scratchpad.contains(window), scratchpadDisplay == nil {
+      showScratchpad()
+    }
     guard let ref, let index = workspaceIndex(ref.workspace) else {
       return
     }
@@ -590,6 +615,98 @@ extension State {
       workspaces[index].display = displays[home] == nil ? primary.id : home
     }
     chooseActiveWorkspaces(primary: primary.id)
+    if let shown = scratchpadDisplay, displays[shown] == nil {
+      scratchpadDisplay = nil
+    }
+  }
+
+  /// See `Event.focusWindow`. A cell window of a hidden workspace raises the other windows of that
+  /// workspace too, so the workspace shows whole.
+  fileprivate mutating func focusAnyWindow(_ window: WindowID) -> [WindowID] {
+    if scratchpad.contains(window) {
+      showScratchpad()
+      scratchpad.removeAll { $0 == window }
+      scratchpad.append(window)
+      focusedWindow = window
+      return scratchpad
+    }
+    guard let ref = cell(of: window) else {
+      if floating.contains(window) {
+        focusedWindow = window
+        return [window]
+      }
+      return []
+    }
+    let wasActive = isActive(ref.workspace)
+    let others = wasActive ? [] : activateWorkspace(ref.workspace).filter { cell(of: $0) != ref }
+    focusWindow(window)
+    return others + [window]
+  }
+
+  /// See `Event.toggleScratchpad`. Raises the scratchpad windows, the top one last.
+  fileprivate mutating func toggleScratchpad() -> [WindowID] {
+    guard let top = scratchpad.last else {
+      return []
+    }
+    if scratchpadDisplay != nil, let focused = focusedWindow, scratchpad.contains(focused) {
+      scratchpadDisplay = nil
+      focusedWindow = nil
+      return []
+    }
+    showScratchpad()
+    focusedWindow = top
+    return scratchpad
+  }
+
+  /// See `Event.moveToScratchpad`. The window leaves its cell or the floating set, and the
+  /// scratchpad hides. The tab that takes its place comes to the front.
+  fileprivate mutating func moveToScratchpad() -> [WindowID] {
+    if let window = focusedWindow, scratchpad.contains(window) {
+      guard let target = focus, isActive(target.workspace) else {
+        return []
+      }
+      removeFromScratchpad(window)
+      collapse(target.workspace)
+      update(target) { $0.append(window) }
+      focusedWindow = window
+      return [window]
+    }
+    if let window = focusedWindow, floating.contains(window) {
+      floating.remove(window)
+      scratchpad.append(window)
+      scratchpadHome = scratchpadParkingDisplay
+      scratchpadDisplay = nil
+      focusedWindow = nil
+      return []
+    }
+    guard
+      let window = focusedWindow.flatMap({ cell(of: $0) == nil ? nil : $0 })
+        ?? focus.flatMap(contents)?.active,
+      let source = cell(of: window)
+    else {
+      return []
+    }
+    collapse(source.workspace)
+    update(source) { $0.remove(window) }
+    scratchpad.append(window)
+    scratchpadHome = scratchpadParkingDisplay
+    scratchpadDisplay = nil
+    focusedWindow = nil
+    return contents(of: source)?.active.map { [$0] } ?? []
+  }
+
+  /// Shows the scratchpad on the focused display.
+  private mutating func showScratchpad() {
+    scratchpadDisplay = focusedDisplay
+    scratchpadHome = scratchpadDisplay ?? scratchpadHome
+  }
+
+  /// Takes `window` out of the scratchpad. An empty scratchpad hides.
+  private mutating func removeFromScratchpad(_ window: WindowID) {
+    scratchpad.removeAll { $0 == window }
+    if scratchpad.isEmpty {
+      scratchpadDisplay = nil
+    }
   }
 
   /// The focused window floats: it leaves its cell and keeps its frame. A floating focused window
@@ -722,8 +839,8 @@ extension State {
     }
   }
 
-  /// The neighbour of the focused cell in the same workspace.
-  private func neighbour(_ direction: Direction) -> CellRef? {
+  /// The neighbour of the focused cell in the same workspace. The headers use it for key hints.
+  public func neighbour(_ direction: Direction) -> CellRef? {
     guard let ref = focus, let index = workspaceIndex(ref.workspace),
       let id = frames(of: workspaces[index])?.neighbour(of: ref.cell, toward: direction)
     else {
@@ -904,15 +1021,35 @@ func scene(of state: State) -> Scene {
         continue
       }
       for window in contents.windows {
-        scene.windows[window] =
-          corner.map {
-            .parked(parkedFrame(size: restore.size, display: display.frame, corner: $0), restore: restore)
-          }
-          ?? .minimized(restore: restore)
+        scene.windows[window] = hiddenPlacement(restore: restore, display: display, corner: corner)
       }
     }
   }
+  if let id = state.scratchpadParkingDisplay, let display = state.displays[id] {
+    let frame = scratchpadFrame(on: display.frame)
+    let corner = parkingCorner(of: display, among: state.displays.values)
+    for window in state.scratchpad {
+      scene.windows[window] =
+        state.scratchpadDisplay == id
+        ? .visible(frame) : hiddenPlacement(restore: frame, display: display, corner: corner)
+    }
+  }
   return scene
+}
+
+/// A hidden window parks at `corner` of `display`, or minimizes when the display has no corner.
+private func hiddenPlacement(restore: CGRect, display: Display, corner: ParkingCorner?) -> WindowPlacement {
+  corner.map {
+    .parked(parkedFrame(size: restore.size, display: display.frame, corner: $0), restore: restore)
+  } ?? .minimized(restore: restore)
+}
+
+/// The frame of a shown scratchpad window: centred, 60 % of the display width and 70 % of its height.
+public func scratchpadFrame(on display: CGRect) -> CGRect {
+  let size = CGSize(width: (display.width * 0.6).rounded(), height: (display.height * 0.7).rounded())
+  return CGRect(
+    x: (display.midX - size.width / 2).rounded(), y: (display.midY - size.height / 2).rounded(),
+    width: size.width, height: size.height)
 }
 
 /// The cells a user can see and drop onto, with the geometry the screen shows. An expanded cell
@@ -972,7 +1109,8 @@ extension Event {
   fileprivate var removesEmptiedCells: Bool {
     switch self {
     case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .fitCell,
-      .removeEmptyCells, .pruneEmptyCells, .applyLayout, .spacesObserved:
+      .removeEmptyCells, .pruneEmptyCells, .applyLayout, .spacesObserved, .toggleScratchpad,
+      .moveToScratchpad:
       false
     default:
       true

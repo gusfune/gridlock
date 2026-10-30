@@ -11,7 +11,7 @@ public enum Command: Sendable, Hashable {
 
 /// Parses a command: `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, `expand:<h|v|zoom>`,
 /// `tab:<next|prev|1..9>`, `workspace:<name>`, `send:<name>`, `display:<next|prev>`, `float:toggle`,
-/// `config:reload`. `<dir>` is `left`, `right`, `up`, or `down`. Hotkeys, the command
+/// `scratchpad:<toggle|move>`, `window:<id>`, `config:reload`. `<dir>` is `left`, `right`, `up`, or `down`. Hotkeys, the command
 /// notification, and keymap overrides all use this grammar.
 public func parseCommand(_ text: String) -> Command? {
   if text == "config:reload" {
@@ -63,6 +63,12 @@ private func parseEvent(_ text: String) -> Event? {
     return .toggleTabs
   case ("cell", "remove"):
     return .removeCell
+  case ("scratchpad", "toggle"):
+    return .toggleScratchpad
+  case ("scratchpad", "move"):
+    return .moveToScratchpad
+  case ("window", let value):
+    return WindowID(value).map(Event.focusWindow)
   default:
     return nil
   }
@@ -71,8 +77,8 @@ private func parseEvent(_ text: String) -> Event? {
 /// Default chord to command. For now it follows Magnet (`ctrl+alt` prefix): the Magnet halves
 /// move the active tab to the neighbour cell, and Magnet maximize zooms. Actions with no Magnet
 /// equivalent use free `ctrl+alt` chords. `ctrl+alt+cmd+left/right` follows Magnet next/previous
-/// display. Workspace chords add `cmd` (show) or `shift` (send) to the tab chords. Float toggle and
-/// reload use chords that Magnet leaves free.
+/// display. Workspace chords add `cmd` (show) or `shift` (send) to the tab chords. Float toggle,
+/// the scratchpad (`` ` ``, as in a drop-down terminal), and reload use chords that Magnet leaves free.
 public let defaultKeymap: [String: String] = {
   var map: [String: String] = [
     "ctrl+alt+return": "expand:zoom", "ctrl+alt+h": "expand:h", "ctrl+alt+v": "expand:v",
@@ -92,6 +98,8 @@ public let defaultKeymap: [String: String] = {
   map["ctrl+alt+cmd+left"] = "display:prev"
   map["ctrl+alt+cmd+right"] = "display:next"
   map["ctrl+alt+space"] = "float:toggle"
+  map["ctrl+alt+`"] = "scratchpad:toggle"
+  map["ctrl+alt+shift+`"] = "scratchpad:move"
   map["ctrl+alt+shift+r"] = "config:reload"
   return map
 }()

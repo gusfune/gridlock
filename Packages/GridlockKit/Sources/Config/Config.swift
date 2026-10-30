@@ -332,24 +332,30 @@ private struct TableReader {
     }
   }
 
-  /// A `[[rule]]`: `app`, optional `title`, and `float = true` or a `cell` with an optional `workspace`.
+  /// A `[[rule]]`: `app`, optional `title`, and `float = true`, `scratchpad = true`, or a `cell` with
+  /// an optional `workspace`.
   mutating func rule(workspaces: [WorkspaceConfig], defaultLayout: Layout) throws(ConfigError) -> Rule {
     guard let app = try string("app"), !app.isEmpty else {
       throw failure("needs an app (bundle ID)")
     }
     let title = try string("title")
     let isFloat = try bool("float") ?? false
+    let isScratchpad = try bool("scratchpad") ?? false
     let workspace = try string("workspace")
     let cell = try string("cell")
     let target: RuleTarget
-    switch (isFloat, cell) {
-    case (true, nil) where workspace == nil:
+    switch (isFloat, isScratchpad, cell) {
+    case (true, true, _):
+      throw failure("a rule takes float or scratchpad, not both")
+    case (true, false, nil) where workspace == nil:
       target = .float
-    case (true, _):
-      throw failure("a float rule takes no cell or workspace")
-    case (false, nil):
-      throw failure("needs a cell, or float = true")
-    case (false, let cell?):
+    case (false, true, nil) where workspace == nil:
+      target = .scratchpad
+    case (true, false, _), (false, true, _):
+      throw failure("a float or scratchpad rule takes no cell or workspace")
+    case (false, false, nil):
+      throw failure("needs a cell, float = true, or scratchpad = true")
+    case (false, false, let cell?):
       let layouts: [Layout]
       if workspaces.isEmpty {
         layouts = [defaultLayout]

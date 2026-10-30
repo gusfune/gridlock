@@ -65,7 +65,7 @@ struct ConfigTests {
     #expect(config.workspacesPerDisplay == 3)
     #expect(config.workspaces.isEmpty)
     #expect(config.managedApps == nil)
-    #expect(config.keymap.count == 50)
+    #expect(config.keymap.count == 52)
   }
 
   @Test("reads the PLAN.md sketch with workspaces, rules, and keys")
@@ -99,17 +99,21 @@ struct ConfigTests {
       [[rule]]
       app = "com.apple.systempreferences"
       float = true
+
+      [[rule]]
+      app = "com.mitchellh.ghostty"
+      scratchpad = true
       """)
     #expect(config.settings == FrameSettings(gap: 4, headerHeight: 20.5))
     #expect(config.managedApps == ["dev.zed.Zed"])
-    #expect(config.keymap.count == 49)
+    #expect(config.keymap.count == 51)
     #expect(config.workspaces.map(\.name) == ["dev", "mail"])
     #expect(config.workspaces[0].display == .main)
     #expect(config.workspaces[1].display == .position(2))
     #expect(config.workspaces[1].layout == config.layout)
     #expect(
       config.rules.map(\.target) == [
-        .cell(workspace: "dev", cell: "code"), .cell(workspace: nil, cell: "chat"), .float,
+        .cell(workspace: "dev", cell: "code"), .cell(workspace: nil, cell: "chat"), .float, .scratchpad,
       ])
   }
 
@@ -125,11 +129,19 @@ struct ConfigTests {
         "[[workspace]]\nname = \"a\"\ndisplay = 0",
         "workspace 1: \"display\" must be \"main\" or a display position from 1 (left to right)"
       ),
-      ("[[rule]]\napp = \"x\"", "rule 1: needs a cell, or float = true"),
+      ("[[rule]]\napp = \"x\"", "rule 1: needs a cell, float = true, or scratchpad = true"),
       ("[[rule]]\napp = \"x\"\ncell = \"nope\"", "rule 1: cell \"nope\" does not exist"),
       (
         "[[rule]]\napp = \"x\"\nfloat = true\ncell = \"main\"",
-        "rule 1: a float rule takes no cell or workspace"
+        "rule 1: a float or scratchpad rule takes no cell or workspace"
+      ),
+      (
+        "[[rule]]\napp = \"x\"\nscratchpad = true\nworkspace = \"a\"",
+        "rule 1: a float or scratchpad rule takes no cell or workspace"
+      ),
+      (
+        "[[rule]]\napp = \"x\"\nfloat = true\nscratchpad = true",
+        "rule 1: a rule takes float or scratchpad, not both"
       ),
       (
         "[[workspace]]\nname = \"a\"\n[[rule]]\napp = \"x\"\nworkspace = \"b\"\ncell = \"main\"",
