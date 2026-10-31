@@ -41,10 +41,16 @@ An ad-hoc build loses the Accessibility permission on each rebuild. To keep it, 
 The setup checks are:
 
 - Accessibility permission is granted.
-- "Displays have separate Spaces" is off when you have more than one display. A window that crosses a display edge moves to another Space when this setting is on, so Gridlock cannot hide windows safely. Log out after you change it.
+- The Mission Control shortcuts "Move left a space" and "Move right a space" are on. Gridlock uses them to show a Space.
+- Each display has a Space for each of its workspaces. Add Spaces in Mission Control.
 - Stage Manager is off.
 - The macOS edge tiling ("Drag windows to screen edges to tile") is off, so macOS does not move windows behind Gridlock.
-- Each display has a free bottom corner. Gridlock hides the windows of inactive workspaces there.
+
+With `workspaces = "parked"`, two checks replace the Space checks: "Displays have separate Spaces" is off when you have more than one display (log out after you change it), and each display has a free bottom corner, where Gridlock hides the windows of inactive workspaces.
+
+### Workspaces and Spaces
+
+By default, workspace N of a display is macOS Space N of that display, in Mission Control order. Ctrl-arrow, a Mission Control click, and "Show workspace" all show the same thing. Each Space keeps its own grid. Without `[[workspace]]` tables, a display gets one workspace per Space. "Send the window to workspace N" holds the window's title bar with a simulated mouse press while Gridlock switches to Space N, as Amethyst does. The view follows the window. A window that you drag to another Space in Mission Control goes to a cell of that Space's workspace. A full-screen Space, or a Space with no workspace, pauses Gridlock on that display. Gridlock reads Space state with private, read-only window server calls and needs no SIP change. When those calls are missing, Gridlock falls back to parked workspaces and logs it. Set `workspaces = "parked"` to hide inactive workspaces in a display corner on one Space instead. A change to this key takes effect at the next start.
 
 ## Use
 
@@ -123,7 +129,8 @@ rounded-corners = true
 corner-fill = false
 split-browser-tabs = true
 layout = "h(0.6, cell:main, cell:side)"   # h splits left to right, v top to bottom
-workspaces-per-display = 3
+workspaces-per-display = 3   # parked mode, or with no Space counts
+workspaces = "spaces"         # or "parked"
 # managed-apps = ["com.apple.TextEdit"]   # omit to manage all regular apps
 # ignored-apps = ["net.whatsapp.WhatsApp"] # never manage these apps
 
@@ -151,11 +158,11 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 "ctrl+cmd+z" = "expand:zoom"
 ```
 
-A `[[blueprint]]` slot is `"cell = app, app"` with bundle IDs or the groups `@browser`, `@editor`, `@terminal`, `@chat`, `@mail`, `@calendar`, and `@notes`. Custom blueprints come first in the menu. A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. "Settings…" in the menu (Cmd-, while the menu is open) opens a window with three tabs. Appearance has the gap, the header height, Rounded corners, Fill window corners, and the two tint toggles. Appearance also has the Focus border and Tab previews toggles. Behaviour has the browser tab split, the Control socket toggle, and the list of managed or ignored apps. Advanced has the window ID toggle and the config and log buttons. The settings that have a TOML key write that key to the file. "Show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. A display that shows another macOS Space is paused, and its section says so. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. Gridlock saves them, and the cell of each window, for each display setup. Laptop only, monitor only, and laptop with monitor are three setups, and each display in a setup keeps its own layouts. When you connect or disconnect a display, Gridlock waits 2 seconds for the displays to settle, loads the layouts of the new setup, and moves each window back to the cell it had there. A different main display makes a different setup. A saved split stays until you change the layout of that workspace in the TOML file.
+A `[[blueprint]]` slot is `"cell = app, app"` with bundle IDs or the groups `@browser`, `@editor`, `@terminal`, `@chat`, `@mail`, `@calendar`, and `@notes`. Custom blueprints come first in the menu. A rule can also set `title` (a regular expression) and `workspace`. `gap` is the space in points between cells and around the display edge, from 0 to 200. `rounded-corners = false` draws headers and tabs with square corners. `corner-fill = true` puts the window's own colours behind its rounded corners, so the desktop does not show through. It needs the Screen Recording permission, and the colours follow the window content after a short delay. "Settings…" in the menu (Cmd-, while the menu is open) opens a window with three tabs. Appearance has the gap, the header height, Rounded corners, Fill window corners, and the two tint toggles. Appearance also has the Focus border and Tab previews toggles. Behaviour has the browser tab split, the Control socket toggle, and the list of managed or ignored apps. Advanced has the window ID toggle and the config and log buttons. The settings that have a TOML key write that key to the file. "Show window IDs" puts the cell ID (`workspace/cell`) at the start of each header and the window ID before each tab title, the same number the log in `~/Library/Logs/Gridlock/gridlock.log` uses. Hover a tab to see its ID, app, and title. This toggle stays on the Mac, not in the file. The menu also has one section per display. Each section lists the workspaces of that display with the apps in them, and marks the visible one. Each workspace shows its Space number, or "Add a Space in Mission Control" when its display has too few Spaces. A display that shows a Space with no workspace is paused, and its section says so. With parked workspaces, a display that shows another macOS Space is paused. The Split ratio submenu of a section (1:3, 1:2, 2:3, 1:1, 3:2, 2:1, or 3:1, first part to second part) changes only the visible workspace of that display. The ratio is saved in the state file with your other layout edits. The commands `tabs:toggle` and `cell:remove` have no default keys; bind them in `[keys]`. Splits, removed cells, and tab toggles that you make with the keys or the header are saved in `~/Library/Application Support/Gridlock/state.json`. Gridlock saves them, and the cell of each window, for each display setup. Laptop only, monitor only, and laptop with monitor are three setups, and each display in a setup keeps its own layouts. When you connect or disconnect a display, Gridlock waits 2 seconds for the displays to settle, loads the layouts of the new setup, and moves each window back to the cell it had there. A different main display makes a different setup. A saved split stays until you change the layout of that workspace in the TOML file.
 
 ## Recovery
 
-Gridlock hides the windows of inactive workspaces in a bottom corner of the display. When Gridlock quits, it puts these windows back. After a crash, the next start puts them back.
+With parked workspaces, Gridlock hides the windows of inactive workspaces in a bottom corner of the display. When Gridlock quits, it puts these windows back. After a crash, the next start puts them back.
 
 If Gridlock cannot start, or the Accessibility permission was removed:
 
@@ -169,6 +176,9 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 ## Limitations
 
 - Hidden tabs and the windows of inactive workspaces still show in Mission Control and in Cmd-Tab.
+- Each Space switch plays the macOS animation. Reduce Motion makes it shorter.
+- "Send the window to workspace N" holds the title bar. It can fail on apps with a custom title bar. Gridlock then logs "carry failed" and the window stays.
+- A window on a Space that Gridlock has not shown yet joins its grid on the first visit to that Space, because macOS lists only the windows of the shown Spaces.
 - Some apps show native tabs as separate windows. Gridlock follows the tab that is onscreen, but some apps confuse this.
 - Restore after an app relaunch matches windows by title and creation order. It is best effort. A window can go to the wrong cell when titles repeat. When the saved cell no longer exists, the window goes to the cell closest to where that cell was. A config reload does the same for windows of removed cells.
 - Apps that draw their own title bar get no button block, because they have no macOS buttons for Gridlock to find.
@@ -178,8 +188,8 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 
 | Command | Result |
 |---|---|
-| `make build` | Debug build in `.build/xcode` |
-| `make run` | Build and start the app |
+| `make build` | Debug build in `.build/xcode`, copied to `/Applications/Gridlock.app` |
+| `make run` | Build and start the copy in `/Applications` |
 | `make test` | Unit tests of `Packages/GridlockKit` |
 | `make integration` | End-to-end checks with TextEdit and Finder. Do not touch the mouse while they run. |
 | `make format` | swift-format |

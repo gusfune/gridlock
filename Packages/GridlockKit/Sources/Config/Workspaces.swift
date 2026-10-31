@@ -40,7 +40,8 @@ public struct WorkspacePlan: Sendable, Equatable {
 ///
 /// With `[[workspace]]` tables, each one goes to its display, or to the main display when that one
 /// is not connected. Without them, each display gets `workspacesPerDisplay` workspaces, numbered
-/// from 1 across the displays in the given order. A saved edit replaces the base layout only when
+/// from 1 across the displays in the given order. With `spaceCounts` (spaces mode), a display gets
+/// one generated workspace per macOS Space instead (`generatedNames`). A saved edit replaces the base layout only when
 /// its `base` still matches (PLAN.md "State ownership", precedence 2).
 ///
 /// The Free edition plans one workspace on the main display: the first `[[workspace]]` table, or
@@ -51,9 +52,11 @@ public struct WorkspacePlan: Sendable, Equatable {
 ///   - displays: The connected displays, main display first. Names follow `setupOrder`.
 ///   - overrides: Saved layout edits by workspace name.
 ///   - edition: The product edition.
+///   - spaceCounts: The number of user Spaces per display in spaces mode, else `nil`.
 /// - Returns: The workspaces, and the names of workspaces whose edit was dropped or used.
 public func planWorkspaces(
-  _ config: Config, displays connected: [Display], overrides: [String: StoredLayout], edition: Edition
+  _ config: Config, displays connected: [Display], overrides: [String: StoredLayout], edition: Edition,
+  spaceCounts: [DisplayID: Int]? = nil
 ) -> WorkspacePlan {
   let displays = setupOrder(connected)
   guard let main = displays.first else {
@@ -64,7 +67,7 @@ public func planWorkspaces(
     let first = config.workspaces.first
     bases = [(first?.name ?? "1", main.id, first?.layout ?? config.layout)]
   } else if config.workspaces.isEmpty {
-    bases = generatedNames(config, displays: displays, startingAt: 1).map {
+    bases = generatedNames(config, displays: displays, startingAt: 1, spaceCounts: spaceCounts).map {
       ($0.name, $0.display, config.layout)
     }
   } else {
@@ -87,12 +90,12 @@ public func planWorkspaces(
 /// saved edits. Returns none when the config has `[[workspace]]` tables, and none in the Free edition.
 public func addedWorkspaces(
   _ config: Config, displays: [Display], startingAt first: Int, overrides: [String: StoredLayout] = [:],
-  edition: Edition
+  edition: Edition, spaceCounts: [DisplayID: Int]? = nil
 ) -> WorkspacePlan {
   guard config.workspaces.isEmpty, edition == .pro else {
     return WorkspacePlan(workspaces: [], droppedOverrides: [])
   }
-  let bases = generatedNames(config, displays: displays, startingAt: first).map {
+  let bases = generatedNames(config, displays: displays, startingAt: first, spaceCounts: spaceCounts).map {
     ($0.name, $0.display, config.layout)
   }
   return applying(overrides, to: bases)
@@ -145,12 +148,20 @@ public func setupKey(_ displays: [Display]) -> String {
   setupOrder(displays).map(\.id).joined(separator: "+")
 }
 
-private func generatedNames(_ config: Config, displays: [Display], startingAt first: Int)
-  -> [(name: String, display: DisplayID)]
-{
-  let count = config.workspacesPerDisplay
+/// Generated names, numbered from `first`. Each display gets a block of `stride` numbers, so the
+/// names of one display stay the same when another display gains or loses a Space.
+///
+/// - Parameter spaceCounts: In spaces mode, the user Spaces per display. A display gets one workspace
+///   per Space (at least one), and `stride` grows to the largest count.
+private func generatedNames(
+  _ config: Config, displays: [Display], startingAt first: Int, spaceCounts: [DisplayID: Int]?
+) -> [(name: String, display: DisplayID)] {
+  let count = { (display: Display) in
+    spaceCounts.map { max($0[display.id] ?? 1, 1) } ?? config.workspacesPerDisplay
+  }
+  let stride = displays.map(count).reduce(config.workspacesPerDisplay, max)
   return displays.enumerated().flatMap { index, display in
-    (0..<count).map { offset in ("\(first + index * count + offset)", display.id) }
+    (0..<count(display)).map { offset in ("\(first + index * stride + offset)", display.id) }
   }
 }
 

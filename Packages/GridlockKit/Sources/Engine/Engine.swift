@@ -22,6 +22,8 @@ import GridlockCore
 /// - Hiding (M5): windows of hidden workspaces park at a display corner or minimize. `onHide`
 ///   receives the hide records before each hide, and again after each unhide completes.
 /// - Browser tab split: see `splitTab(_:)`.
+/// - Native Spaces: with a `spaceDriver`, workspace N of a display is macOS Space N. See
+///   `spacesChanged()` and `isEligible(_:)`.
 @MainActor
 public final class Engine {
   /// The unexpected moves the engine writes back for one placement before it gives up.
@@ -95,6 +97,26 @@ public final class Engine {
   private var tabSplit: TabSplit?
   private var nextTabSplitID = 0
 
+  /// Spaces mode when set: macOS Spaces show and hide workspaces. `nil` is parked mode. Set it before
+  /// `start`.
+  public var spaceDriver: SpaceDriver?
+  /// Runs after a Space change shows other workspaces, so the app can find the windows of a Space
+  /// on its first visit (AX lists only the windows of the shown Spaces).
+  public var onSpacesShown: (() -> Void)?
+  /// Gets the user Space count per display when Mission Control adds or removes a Space.
+  public var onSpaceCountsChanged: (([DisplayID: Int]) -> Void)?
+  /// Workspaces whose Space showed at least once. Only these lose their empty cells at startup.
+  public private(set) var scannedWorkspaces: Set<String> = []
+  /// The Spaces read by the last `spacesChanged`.
+  public private(set) var spaceLayout: SpaceLayout?
+  /// The Space of each managed window, read by the last `spacesChanged` or adoption.
+  private var observedSpaces: [WindowID: SpaceID] = [:]
+  /// The command that moves windows to another Space now. Only one runs at a time.
+  private var transaction: SpaceTransaction?
+  private var nextTransactionID = 0
+  /// How long a frame write onto another display, or one carry step, may take.
+  var transactionStepTimeout = Duration.seconds(2)
+
   /// - Parameters:
   ///   - state: The initial Core state.
   ///   - backend: Window operations.
@@ -107,6 +129,17 @@ public final class Engine {
 
   /// Shows the headers of the initial state. Call once, before the tracker starts.
   public func start() {
+    if let spaceDriver {
+      // The native Spaces decide the visible workspaces before any effect.
+      state.hidesWithSpaces = true
+      let layout = spaceDriver.layout()
+      spaceLayout = layout
+      let shown = layout.shown(in: state)
+      state = reduce(state, .spacesObserved(shown: shown, moves: [:])).0
+      suspended = Set(state.displays.keys).subtracting(shown.keys)
+      scannedWorkspaces.formUnion(shown.values)
+      log("engine: spaces mode, shown \(shown.values.sorted())")
+    }
     apply(initialEffects(for: state))
     onChange?()
   }
@@ -119,19 +152,57 @@ public final class Engine {
     if case .split(let axis, movesWindow: true) = event, splitTab(axis) {
       return
     }
+    if spaceDriver != nil {
+      switch event {
+      case .activateWorkspace(let name):
+        showWorkspace(name)
+        return
+      case .moveToWorkspace(let name):
+        carryFocusedWindow(to: name)
+        return
+      case .assign, .swapCells, .moveToDisplay:
+        // These can move windows to another display, so to another Space.
+        guard transaction == nil else {
+          log("engine: a Space move is running; \(event) ignored")
+          return
+        }
+      default:
+        break
+      }
+    }
     dispatch(event)
+    if spaceDriver != nil, event.remapsWorkspaces {
+      // A reload or a display change picks visible workspaces itself. macOS decides them here.
+      spacesChanged()
+    }
   }
 
   private func dispatch(_ event: Event) {
+    let previous = state
     let (next, effects) = reduce(state, event)
     state = next
-    apply(effects)
+    let isTransfer = event.isCommand && beginTransfer(from: previous)
+    if isTransfer {
+      transaction?.raises = effects.compactMap { effect in
+        if case .raise(let id) = effect {
+          return id
+        }
+        return nil
+      }
+      apply(effects.filter { !$0.isRaise })
+    } else {
+      apply(effects)
+    }
     for id in state.floating where placements[id] != nil {
       placements[id] = nil
       overflows[id] = nil
     }
     if event.isCommand, let window = focusTarget(after: event) {
-      backend.focus(window)
+      if isTransfer {
+        transaction?.focus = window
+      } else {
+        backend.focus(window)
+      }
     }
     onChange?()
   }
@@ -336,11 +407,27 @@ public final class Engine {
   /// Places a new window. `target` comes before the restore hint and the rules.
   private func place(_ snapshot: WindowSnapshot, isNearPosition: Bool, target: RestoreTarget?) {
     let id = snapshot.info.id
+    // Spaces mode: the window's Space decides its workspace. AX lists only the windows of the
+    // shown Spaces, so a window of an unknown or hidden Space waits for the next rescan.
+    var scope: String?
+    var space: SpaceID?
+    if let spaceDriver {
+      let center = CGPoint(x: snapshot.report.frame.midX, y: snapshot.report.frame.midY)
+      let display = state.displays.values.first { $0.frame.contains(center) }?.id
+      space = spaceDriver.spaces(of: [id])[id]
+      guard let space, let name = spaceLayout?.workspace(of: space, preferring: display, in: state),
+        state.isActive(name)
+      else {
+        return
+      }
+      scope = name
+    }
     if let old = replacedNativeTab(by: snapshot) {
       log("engine: window \(id) replaces native tab \(old)")
       forget(old)
       owners[id] = snapshot.pid
       infos[id] = snapshot.info
+      observedSpaces[id] = space
       send(.windowReplaced(old: old, new: id))
       readTitleBarButtons(of: id)
       return
@@ -354,12 +441,14 @@ public final class Engine {
       target
       ?? restoreHint?(snapshot, order)
       ?? (isNearPosition ? state.positionTarget(of: snapshot.report.frame) : nil)
-    send(.windowAppeared(snapshot.info, restoreHint: hint))
+    observedSpaces[id] = space
+    send(.windowAppeared(snapshot.info, restoreHint: hint, workspace: scope))
     if state.scratchpad.contains(id) {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in the scratchpad")
     } else if state.cell(of: id) == nil {
       infos[id] = nil
       owners[id] = nil
+      observedSpaces[id] = nil
     } else {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in \(state.cell(of: id)!.cell)")
       readTitleBarButtons(of: id)
@@ -375,11 +464,23 @@ public final class Engine {
   }
 
   /// Marks the cell of the focused window. An unknown window is first handled as a new window.
+  ///
+  /// Spaces mode: a focus event for a window that is not on a shown Space is dropped, so a late focus
+  /// read from the previous Space cannot move focus, headers, or command targets.
   public func windowFocused(_ snapshot: WindowSnapshot) {
+    let id = snapshot.info.id
     windowAppeared(snapshot)
-    if owners[snapshot.info.id] != nil {
-      send(.windowFocused(snapshot.info.id))
+    guard owners[id] != nil else {
+      return
     }
+    if let spaceDriver {
+      guard transaction?.holds(id) != true, let display = display(of: id),
+        let space = spaceDriver.spaces(of: [id])[id], space == spaceLayout?.displays[display]?.current
+      else {
+        return
+      }
+    }
+    send(.windowFocused(id))
   }
 
   /// Updates the tab title of a managed window.
@@ -413,6 +514,7 @@ public final class Engine {
     }
     forget(id)
     send(.windowGone(id))
+    finishParticipant(id, isGone: true)
   }
 
   /// Stops managing the windows of `pid`. Hidden windows come back first, at their saved frame.
@@ -446,11 +548,14 @@ public final class Engine {
   ///   - report: The current frame.
   ///   - cursor: The cursor in AX coordinates while the left mouse button is down, else `nil`.
   public func windowMoved(_ id: WindowID, report: FrameReport, cursor: CGPoint?) {
-    guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id) else {
+    guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id),
+      isEligible(id)
+    else {
       if cursor != nil, ignoredDrags.insert(id).inserted {
         log(
           "engine: drag of window \(id) ignored: placed \(placements[id] != nil), "
-            + "in flight \(inFlight[id, default: 0]), suspended \(isSuspended(window: id))")
+            + "in flight \(inFlight[id, default: 0]), suspended \(isSuspended(window: id)), "
+            + "eligible \(isEligible(id))")
       }
       return
     }
@@ -483,7 +588,7 @@ public final class Engine {
       }
       log("engine: drag of window \(id) ended at \(point) with no target cell")
       backend.readFrame(of: id) { [weak self] report in
-        guard let self, let report, let placement = self.placements[id],
+        guard let self, let report, let placement = self.placements[id], self.isEligible(id),
           !report.frame.isClose(to: placement.expected)
         else {
           return
@@ -526,6 +631,8 @@ public final class Engine {
     guard isManaging else {
       return
     }
+    // A Mission Control move or a new Space comes with no Space change notification.
+    spacesChanged()
     for (id, placement) in placements where isSettled(id) {
       guard let gaveUpAt = placement.gaveUpAt else {
         verify(id)
@@ -550,7 +657,8 @@ public final class Engine {
     }
     log("engine: re-place all \(placements.count) window(s)")
     overflows = [:]
-    for id in placements.keys where dragged[id] == nil && !isSuspended(window: id) && !isHidden(id) {
+    for id in placements.keys
+    where dragged[id] == nil && !isSuspended(window: id) && !isHidden(id) && isEligible(id) {
       placements[id]?.gaveUpAt = nil
       placements[id]?.snapBacks = 0
       placements[id]?.attempt = .first
@@ -565,7 +673,7 @@ public final class Engine {
       return false
     }
     return !placement.isParked && inFlight[id, default: 0] == 0 && dragged[id] == nil
-      && !isSuspended(window: id) && !isHidden(id)
+      && !isSuspended(window: id) && !isHidden(id) && isEligible(id)
   }
 
   /// Reads the frame of `id` and snaps it back when it is not at the expected frame. A window found
@@ -742,7 +850,11 @@ public final class Engine {
       switch effect {
       case .setFrame(let id, let frame):
         placements[id] = Placement(requested: frame)
-        write(id)
+        // Spaces mode: a window off the shown Space keeps the placement, and `enforce` writes it
+        // when its Space shows. A transfer's own write moves the window to the other display.
+        if isEligible(id) || (transaction?.participants[id]?.frame).map({ $0 == frame }) == true {
+          write(id)
+        }
       case .park(let id, let frame, let restore):
         record(id, .parked, parkedFrame: frame, restore: restore)
         placements[id] = Placement(requested: frame, isParked: true)
@@ -783,8 +895,22 @@ public final class Engine {
 
   private func frameApplied(_ id: WindowID, requested: CGRect, actual: CGRect?) {
     inFlight[id, default: 1] -= 1
-    guard var placement = placements[id], placement.requested == requested, let actual else {
-      // A newer placement replaced this one, or the window is gone and the destroy path cleans up.
+    if let transaction, let participant = transaction.participants[id], participant.frame == requested,
+      !participant.isDone
+    {
+      if let actual, placements[id]?.requested == requested {
+        placements[id]?.expected = actual
+      }
+      if transaction.carry?.window == id, transaction.phase == .write, actual != nil {
+        navigate(transaction.id)
+      } else {
+        finishParticipant(id, isGone: false)
+      }
+      return
+    }
+    guard var placement = placements[id], placement.requested == requested, let actual, isEligible(id) else {
+      // A newer placement replaced this one, the window is gone and the destroy path cleans up, or
+      // the window left the shown Space.
       return
     }
     let isTooBig = actual.width > requested.width + 1 || actual.height > requested.height + 1
@@ -959,7 +1085,8 @@ public final class Engine {
   /// and no longer onscreen. Returns `nil` unless exactly one window matches.
   private func replacedNativeTab(by snapshot: WindowSnapshot) -> WindowID? {
     let matches = owners.compactMap { id, pid -> WindowID? in
-      guard pid == snapshot.pid, let placement = placements[id],
+      // A window on another Space is offscreen too, so only windows of shown Spaces count.
+      guard pid == snapshot.pid, let placement = placements[id], isEligible(id),
         placement.expected.isClose(to: snapshot.report.frame), !backend.isOnscreen(id)
       else {
         return nil
@@ -979,6 +1106,268 @@ public final class Engine {
     overflows[id] = nil
     titleBarButtons[id] = nil
     dragged[id] = nil
+    observedSpaces[id] = nil
+  }
+
+  // MARK: Native Spaces
+
+  /// `true` when the engine may write `id`. Parked mode: always. Spaces mode: the window is in a
+  /// shown workspace of a running display, no transaction holds it, and its last observed Space is
+  /// the Space its display shows. A window with no observed Space yet passes.
+  private func isEligible(_ id: WindowID) -> Bool {
+    guard spaceDriver != nil else {
+      return true
+    }
+    guard transaction?.holds(id) != true, let ref = state.cell(of: id), state.isActive(ref.workspace),
+      let display = display(of: id), !isPaused(display)
+    else {
+      return false
+    }
+    guard let space = observedSpaces[id] else {
+      return true
+    }
+    return space == spaceLayout?.displays[display]?.current
+  }
+
+  /// Applies what macOS Spaces show now. Call it on every Space change notification, after a display
+  /// change, and from `audit`. Parked mode: does nothing.
+  ///
+  /// Order matters: read the snapshot, pause the displays whose Space has no workspace, apply one
+  /// `.spacesObserved`, resume the mapped displays and write their windows, then report the shown
+  /// Spaces. No frame write comes from a state between these steps.
+  public func spacesChanged() {
+    guard let spaceDriver, isManaging else {
+      return
+    }
+    let layout = spaceDriver.layout()
+    if let old = spaceLayout?.counts, old != layout.counts {
+      log("engine: Space counts changed to \(layout.counts.sorted { $0.key < $1.key }.map(\.value))")
+      onSpaceCountsChanged?(layout.counts)
+    }
+    spaceLayout = layout
+    let windows = owners.keys.filter { transaction?.holds($0) != true }.sorted()
+    let spaces = spaceDriver.spaces(of: windows)
+    observedSpaces.merge(spaces) { $1 }
+
+    let shown = layout.shown(in: state)
+    for display in Set(state.displays.keys).subtracting(shown.keys) where !suspended.contains(display) {
+      suspended.insert(display)
+      log("engine: display \(display) shows a Space with no workspace; paused")
+    }
+    let moves: [WindowID: String] = spaces.reduce(into: [:]) { moves, entry in
+      guard let ref = state.cell(of: entry.key),
+        let name = layout.workspace(of: entry.value, preferring: display(of: entry.key), in: state),
+        name != ref.workspace
+      else {
+        return
+      }
+      moves[entry.key] = name
+    }
+    let newlyShown = shown.filter { state.activeWorkspaces[$0.key] != $0.value }
+    if !newlyShown.isEmpty || !moves.isEmpty {
+      for (window, name) in moves {
+        log("engine: window \(window) is on the Space of \(name)")
+      }
+      dispatch(.spacesObserved(shown: shown, moves: moves))
+    }
+
+    let resumed = Set(shown.keys).intersection(suspended)
+    for display in resumed {
+      suspended.remove(display)
+      log("engine: display \(display) resumed")
+    }
+    let displays = resumed.union(newlyShown.keys)
+    enforce(placements.keys.filter { display(of: $0).map(displays.contains) ?? false })
+    scannedWorkspaces.formUnion(shown.values)
+    onChange?()
+    if !displays.isEmpty {
+      onSpacesShown?()
+    }
+  }
+
+  /// Writes each eligible window in `windows` to the frame of its cell in the current state. A write
+  /// that `apply` skipped, or a window macOS moved while its Space was hidden, gets its cell again,
+  /// also when no diff names the window.
+  func enforce(_ windows: [WindowID]) {
+    let frames = visibleFrames(of: state)
+    for id in windows where dragged[id] == nil && !isHidden(id) && isEligible(id) {
+      guard let frame = frames[id] else {
+        continue
+      }
+      if placements[id]?.requested == frame, inFlight[id, default: 0] > 0 {
+        continue
+      }
+      placements[id] = Placement(requested: frame)
+      write(id)
+    }
+  }
+
+  /// Shows the Space of workspace `name`. The state changes when macOS reports the Space change.
+  private func showWorkspace(_ name: String) {
+    guard let spaceDriver, let name = state.resolveWorkspace(name) else {
+      return
+    }
+    guard let position = spaceDriver.layout().position(of: name, in: state) else {
+      log("engine: workspace \(name) has no Space; add a Space in Mission Control")
+      return
+    }
+    spaceDriver.show(display: position.display, index: position.index)
+  }
+
+  /// Moves the focused window to the Space of workspace `name`. A workspace shown on another display
+  /// takes the window with a frame write (a transfer). A hidden workspace takes it with a carry:
+  /// a frame write onto its display when that is another display, then a title-bar hold while
+  /// macOS shows the Space.
+  private func carryFocusedWindow(to name: String) {
+    guard let spaceDriver, let name = state.resolveWorkspace(name), let source = state.focus,
+      source.workspace != name, let window = state.contents(of: source)?.active
+    else {
+      return
+    }
+    guard transaction == nil else {
+      log("engine: a Space move is running; send to \(name) ignored")
+      return
+    }
+    if state.isActive(name) {
+      dispatch(.moveToWorkspace(name))
+      return
+    }
+    let layout = spaceDriver.layout()
+    spaceLayout = layout
+    guard let position = layout.position(of: name, in: state),
+      let space = layout.displays[position.display]?.user[position.index]
+    else {
+      log("engine: workspace \(name) has no Space; add a Space in Mission Control")
+      return
+    }
+    // The frame the window takes on the target display while macOS still shows another Space there.
+    var frame: CGRect?
+    if display(of: window) != position.display {
+      var preview = reduce(state, .moveToWorkspace(name)).0
+      preview = reduce(preview, .spacesObserved(shown: [position.display: name], moves: [:])).0
+      frame = visibleFrames(of: preview)[window]
+    }
+    nextTransactionID += 1
+    transaction = SpaceTransaction(
+      id: nextTransactionID, phase: frame == nil ? .navigate : .write,
+      participants: [window: .init(frame: frame, space: space)],
+      carry: .init(window: window, workspace: name, display: position.display, index: position.index),
+      focus: window)
+    log("engine: carry window \(window) to \(name)")
+    guard let frame else {
+      navigate(nextTransactionID)
+      return
+    }
+    placements[window] = Placement(requested: frame)
+    write(window)
+    expire(nextTransactionID, phase: .write, after: transactionStepTimeout)
+  }
+
+  /// Starts the title-bar hold of carry transaction `id`.
+  private func navigate(_ id: Int) {
+    guard let spaceDriver, let carry = transaction?.carry, transaction?.id == id else {
+      return
+    }
+    transaction?.phase = .navigate
+    let frame = placements[carry.window]?.expected
+    let grab =
+      buttonFrame(of: carry.window).map { CGPoint(x: $0.maxX + 8, y: $0.midY) }
+      ?? frame.map { CGPoint(x: $0.midX, y: $0.minY + 12) } ?? .zero
+    let spaces = spaceLayout?.displays[carry.display]
+    let steps = spaces.flatMap { spaces in
+      spaces.user.firstIndex(of: spaces.current).map { abs($0 - carry.index) }
+    }
+    spaceDriver.carry(carry.window, grab: grab, display: carry.display, index: carry.index) { [weak self] in
+      guard let self, self.transaction?.id == id, self.transaction?.phase == .navigate else {
+        return
+      }
+      self.finishParticipant(carry.window, isGone: false)
+    }
+    expire(id, phase: .navigate, after: transactionStepTimeout * ((steps ?? 1) + 1))
+  }
+
+  /// Starts transfer transactions: windows the last command put in a workspace on another display.
+  /// A frame write onto a display puts the window on the Space that display shows.
+  ///
+  /// - Returns: `true` when a transaction started, so the caller holds the raises and the focus.
+  private func beginTransfer(from previous: State) -> Bool {
+    guard spaceDriver != nil, transaction == nil else {
+      return false
+    }
+    func display(of id: WindowID, in state: State) -> DisplayID? {
+      state.cell(of: id).flatMap { ref in state.workspaces.first { $0.name == ref.workspace }?.display }
+    }
+    let frames = visibleFrames(of: state)
+    let participants: [WindowID: SpaceTransaction.Participant] = owners.keys.reduce(into: [:]) { result, id in
+      guard let from = display(of: id, in: previous), let to = display(of: id, in: state), from != to,
+        let frame = frames[id]
+      else {
+        return
+      }
+      result[id] = .init(frame: frame, space: spaceLayout?.displays[to]?.current)
+    }
+    guard !participants.isEmpty else {
+      return false
+    }
+    nextTransactionID += 1
+    transaction = SpaceTransaction(
+      id: nextTransactionID, phase: .write, participants: participants, carry: nil)
+    expire(nextTransactionID, phase: .write, after: transactionStepTimeout)
+    return true
+  }
+
+  /// Ends transaction `id` when it is still in `phase` after `delay`. A carry gets its mouse
+  /// released first.
+  private func expire(_ id: Int, phase: SpaceTransaction.Phase, after delay: Duration) {
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard let self, let transaction = self.transaction, transaction.id == id, transaction.phase == phase
+      else {
+        return
+      }
+      self.log("engine: Space move \(id) timed out")
+      if phase == .navigate {
+        self.spaceDriver?.cancelCarry()
+      }
+      for (window, participant) in transaction.participants where !participant.isDone {
+        self.finishParticipant(window, isGone: false)
+      }
+    }
+  }
+
+  /// Marks `id` done in the running transaction and checks where macOS put it. The transaction ends
+  /// when every participant is done.
+  private func finishParticipant(_ id: WindowID, isGone: Bool) {
+    guard let participant = transaction?.participants[id], !participant.isDone else {
+      return
+    }
+    var hasSucceeded = false
+    if !isGone, let space = spaceDriver?.spaces(of: [id])[id] {
+      observedSpaces[id] = space
+      hasSucceeded = space == participant.space
+    }
+    transaction?.participants[id]?.isDone = true
+    transaction?.participants[id]?.hasSucceeded = hasSucceeded
+    if !isGone, !hasSucceeded {
+      log("engine: \(transaction?.carry == nil ? "transfer" : "carry") of window \(id) failed")
+    }
+    guard let transaction, transaction.participants.values.allSatisfy(\.isDone) else {
+      return
+    }
+    self.transaction = nil
+    // Reconcile: a window on an unexpected Space goes to that Space's workspace, and a carry that
+    // landed moves its window to the target entry cell.
+    spacesChanged()
+    let windows = Array(transaction.participants.keys)
+    enforce(windows)
+    let failed = Set(transaction.participants.filter { !$0.value.hasSucceeded }.keys)
+    for window in transaction.raises where !failed.contains(window) && owners[window] != nil {
+      backend.raise(window)
+    }
+    if let focus = transaction.focus, !failed.contains(focus), owners[focus] != nil {
+      backend.focus(focus)
+    }
+    onChange?()
   }
 
   private func display(of window: WindowID) -> DisplayID? {
@@ -990,7 +1379,7 @@ public final class Engine {
     }
   }
 
-  /// `true` when `display` shows another Space or is outside the licensed displays.
+  /// `true` when `display` shows a Space with no workspace or is outside the licensed displays.
   private func isPaused(_ display: DisplayID) -> Bool {
     suspended.contains(display) || !(licensed?.contains(display) ?? true)
   }
@@ -1086,7 +1475,7 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
       .reconfigure,
-      .setRatios, .fitCell, .removeEmptyCells:
+      .setRatios, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.
     case .toggleFloat:
@@ -1096,5 +1485,23 @@ extension Event {
       .toggleScratchpad, .moveToScratchpad, .focusWindow:
       true
     }
+  }
+
+  /// `true` for events after which the reducer picks the visible workspaces itself. Spaces mode then
+  /// reads the native Spaces again.
+  fileprivate var remapsWorkspaces: Bool {
+    switch self {
+    case .reconfigure, .displaysChanged: true
+    default: false
+    }
+  }
+}
+
+extension Effect {
+  fileprivate var isRaise: Bool {
+    if case .raise = self {
+      return true
+    }
+    return false
   }
 }
