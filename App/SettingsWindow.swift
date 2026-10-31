@@ -17,6 +17,7 @@ struct SettingsValues: Equatable {
   var splitsBrowserTabs = true
   var showsWindowIDs = false
   var showsFocusBorder = false
+  var showsTabPreviews = true
   var isControlSocketOn = false
   var socketPath = ""
   /// The `managed-apps` list. When it is set, Gridlock manages only these apps.
@@ -51,6 +52,7 @@ enum SettingsCommand {
   case splitsBrowserTabs(Bool)
   case showsWindowIDs(Bool)
   case focusBorder(Bool)
+  case tabPreviews(Bool)
   case controlSocket(Bool)
   /// Turns management of one app on or off.
   case manages(bundleID: String, isOn: Bool)
@@ -261,6 +263,12 @@ private struct AppearanceTab: View {
         Toggle(isOn: binding(model, \.showsFocusBorder, SettingsCommand.focusBorder)) {
           Text("Focus border")
           Text("Outlines the focused cell in the accent colour.")
+        }
+        Toggle(isOn: binding(model, \.showsTabPreviews, SettingsCommand.tabPreviews)) {
+          Text("Tab previews")
+          Text(
+            "Shows a picture of the window when the pointer rests on a background tab. Needs Screen Recording."
+          )
         }
         Toggle(isOn: binding(model, \.fillsCorners, SettingsCommand.fillsCorners)) {
           Text("Fill window corners")

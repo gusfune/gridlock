@@ -52,6 +52,7 @@ final class HeaderOverlay {
   private var reorderTask: Task<Void, Never>?
   private lazy var dropPanel = makeDropPanel()
   private lazy var borderPanel = makeBorderPanel()
+  private let previews = WindowPreviews()
   /// The window the focus border sits above, for `reorder`.
   private var borderWindow: WindowID?
   /// The text in the drop preview, so the panel content is only rebuilt when it changes.
@@ -117,6 +118,9 @@ final class HeaderOverlay {
       }
     }
   }
+
+  /// Shows a picture of the window in the tooltip of a background tab.
+  var showsTabPreviews = true
 
   /// Draws an accent outline around the focused cell: its header and its window or empty body.
   var showsFocusBorder = false {
@@ -222,6 +226,7 @@ final class HeaderOverlay {
       panels[ref] = nil
     }
     activeWindows = headers.reduce(into: [:]) { $0[$1.cell] = $1.activeWindow }
+    previews.keep(Set(headers.flatMap { $0.tabs.map(\.id) }))
     for header in headers {
       show(header)
     }
@@ -370,14 +375,16 @@ final class HeaderOverlay {
       fit: { [weak self] in self?.engine?.fitOverflow(in: $0) },
       drag: { [weak self] in self?.drag($0, isEnded: $1) },
       hover: { [weak self] in self?.showTooltip($0) },
+      hoverTab: { [weak self] in self?.showTooltip($0, preview: $1) },
       setStyle: { [weak self] style, cell in
         self?.styles.set(style, for: cell)
         self?.update()
       })
   }
 
-  /// Shows `text` under the cursor after `tooltipDelay`, or hides the tooltip for `nil`.
-  private func showTooltip(_ text: String?) {
+  /// Shows `text` under the cursor after `tooltipDelay`, or hides the tooltip for `nil`. With
+  /// `preview`, the tooltip also shows a picture of that window when Gridlock can capture it.
+  private func showTooltip(_ text: String?, preview window: WindowID? = nil) {
     tooltipTask?.cancel()
     guard let text else {
       tooltipPanel.orderOut(nil)
@@ -388,14 +395,23 @@ final class HeaderOverlay {
       guard let self, !Task.isCancelled else {
         return
       }
-      let host = NSHostingView(rootView: TooltipView(text: text))
+      var image: NSImage?
+      if let window, showsTabPreviews {
+        image = await previews.preview(of: window)
+      }
+      guard !Task.isCancelled else {
+        return
+      }
+      let host = NSHostingView(rootView: TooltipView(text: text, preview: image))
       let size = host.fittingSize
       let cursor = NSEvent.mouseLocation
       let screen = NSScreen.screens.first { $0.frame.contains(cursor) }?.visibleFrame ?? .infinite
       let x = min(max(cursor.x - size.width / 2, screen.minX), screen.maxX - size.width)
+      // Below the cursor, or above it when the bottom of the screen would cut the tooltip.
+      let below = cursor.y - 24 - size.height
+      let y = below >= screen.minY ? below : cursor.y + 16
       tooltipPanel.contentView = host
-      tooltipPanel.setFrame(
-        CGRect(x: x, y: cursor.y - 24 - size.height, width: size.width, height: size.height), display: true)
+      tooltipPanel.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: true)
       tooltipPanel.orderFront(nil)
     }
   }
@@ -677,20 +693,34 @@ struct HeaderActions {
   let drag: (DragItem, _ isEnded: Bool) -> Void
   /// Shows a tooltip with the text, or hides it for `nil`.
   let hover: (String?) -> Void
+  /// Shows a tab tooltip with a picture of the window, or hides it for `nil` text.
+  let hoverTab: (String?, WindowID) -> Void
   let setStyle: (HeaderStyle, CellRef) -> Void
 }
 
 /// A tooltip: a short label on a small rounded background.
 struct TooltipView: View {
   let text: String
+  /// A picture of the window above the text, for a background tab.
+  var preview: NSImage?
 
   var body: some View {
-    Text(text)
-      .font(.system(size: 11))
-      .padding(.horizontal, 7)
-      .padding(.vertical, 3)
-      .background(RoundedRectangle(cornerRadius: 5).fill(.regularMaterial))
-      .fixedSize()
+    VStack(alignment: .leading, spacing: 4) {
+      if let preview {
+        Image(nsImage: preview)
+          .clipShape(RoundedRectangle(cornerRadius: 4))
+          .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+          .accessibilityHidden(true)
+      }
+      Text(text)
+        .font(.system(size: 11))
+        .lineLimit(1)
+        .frame(maxWidth: preview.map { $0.size.width }, alignment: .leading)
+    }
+    .padding(.horizontal, preview == nil ? 7 : 5)
+    .padding(.vertical, preview == nil ? 3 : 5)
+    .background(RoundedRectangle(cornerRadius: preview == nil ? 5 : 7).fill(.regularMaterial))
+    .fixedSize()
   }
 }
 
@@ -726,8 +756,13 @@ struct HeaderView: View {
           .onHover { isHovering in
             let title =
               (tab.title.isEmpty ? "Untitled" : tab.title) + (tab.isHidden ? " (hidden; click to show)" : "")
-            actions.hover(
-              isHovering ? (showsWindowIDs ? "#\(tab.id) \(tab.bundleID): \(title)" : title) : nil)
+            let text = isHovering ? (showsWindowIDs ? "#\(tab.id) \(tab.bundleID): \(title)" : title) : nil
+            // The active window is in view below the header, so only background tabs get a picture.
+            if index == header.activeIndex && !tab.isHidden {
+              actions.hover(text)
+            } else {
+              actions.hoverTab(text, tab.id)
+            }
           }
           .simultaneousGesture(dragGesture(.window(tab.id)))
         }
