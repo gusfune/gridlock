@@ -390,7 +390,7 @@ private struct AppRow: View {
 
 /// The display name of an installed app, or the bundle ID when the app is not installed.
 @MainActor
-private func appName(_ bundleID: String) -> String {
+func appName(_ bundleID: String) -> String {
   NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
     .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
     ?? bundleID

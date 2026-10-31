@@ -246,7 +246,8 @@ public final class Engine {
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
-        bodyFrame: contents.windows.isEmpty ? visible[ref]?.window : nil,
+        // A cell with only hidden tabs gets the body too, so Cmd-H does not leave a hole in the grid.
+        bodyFrame: active == nil ? visible[ref]?.window : nil,
         slotApps: workspace.slots[ref.cell] ?? [])
     }
   }

@@ -325,16 +325,27 @@ final class HeaderOverlay {
     return HeaderHint(tabs: hints.tabs.mapValues { [focus, $0] }, focus: focus)
   }
 
-  /// Fills the body of an empty cell with the empty-cell state. Hides for a cell with tabs.
+  /// Fills the body of a cell with no visible window: the empty-cell state, or the hidden-apps
+  /// state when every tab is hidden. A click there shows the active tab, which unhides its app.
+  /// Hides for a cell with a visible window.
   private func showPlaceholder(_ placeholder: NSPanel, for header: Header) {
     guard let frame = header.bodyFrame, let host = placeholder.contentView as? EmptyCellHostingView else {
       placeholder.orderOut(nil)
       return
     }
     let cell = header.cell
+    let index = header.activeIndex
+    let hiddenApps = header.tabs.reduce(into: [String]()) { names, tab in
+      let name = appName(tab.bundleID)
+      if !names.contains(name) {
+        names.append(name)
+      }
+    }
     host.rootView = EmptyCellView(
-      name: header.name, slotApps: header.slotApps, isRounded: isRounded,
-      onFocus: { [weak self] in self?.engine?.send(.focus(cell)) },
+      name: header.name, slotApps: header.slotApps, hiddenApps: hiddenApps, isRounded: isRounded,
+      onFocus: { [weak self] in
+        self?.engine?.send(hiddenApps.isEmpty ? .focus(cell) : .selectTab(cell, index: index))
+      },
       onLaunch: { [weak self] url in
         self?.engine?.send(.focus(cell))
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())

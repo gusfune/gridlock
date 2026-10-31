@@ -11,7 +11,8 @@ final class EmptyCellHostingView: NSHostingView<EmptyCellView> {
 }
 
 /// The body of an empty cell: a dashed outline, "Drop a window here", and buttons that open the
-/// apps of the cell's blueprint slot. Small cells show only the symbol.
+/// apps of the cell's blueprint slot. A cell whose tabs are all hidden (Cmd-H) shows the hidden apps
+/// instead, and a click shows them again. Small cells show only the symbol.
 struct EmptyCellView: View {
   /// Below this size the text does not fit, so only the symbol shows.
   private static let compactSize = CGSize(width: 160, height: 100)
@@ -20,6 +21,8 @@ struct EmptyCellView: View {
 
   let name: String
   let slotApps: [String]
+  /// The names of the hidden apps of a cell whose tabs are all hidden. Empty for an empty cell.
+  var hiddenApps: [String] = []
   let isRounded: Bool
   /// Focuses the cell, so the next new window goes there.
   let onFocus: () -> Void
@@ -36,18 +39,26 @@ struct EmptyCellView: View {
         RoundedRectangle(cornerRadius: isRounded ? 10 : 0)
           .strokeBorder(Color.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
         VStack(spacing: 8) {
-          Image(systemName: "square.dashed")
+          Image(systemName: isHiddenCell ? "eye.slash" : "square.dashed")
             .font(.system(size: isCompact ? 18 : 30, weight: .light))
             .foregroundStyle(.secondary)
           if !isCompact {
-            Text("Drop a window here")
-              .font(.system(size: 15, weight: .semibold))
-            Text("Drag a window or tab in, or click to send the next new window here.")
-              .font(.system(size: 12))
-              .foregroundStyle(.secondary)
-              .multilineTextAlignment(.center)
-              .frame(maxWidth: 280)
-            if !apps.isEmpty && geometry.size.height > 220 {
+            Text(
+              isHiddenCell
+                ? "\(ListFormatter.localizedString(byJoining: hiddenApps)) hidden" : "Drop a window here"
+            )
+            .font(.system(size: 15, weight: .semibold))
+            .multilineTextAlignment(.center)
+            Text(
+              isHiddenCell
+                ? "Click to show the windows again."
+                : "Drag a window or tab in, or click to send the next new window here."
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 280)
+            if !isHiddenCell && !apps.isEmpty && geometry.size.height > 220 {
               appButtons.padding(.top, 6)
             }
           }
@@ -58,10 +69,16 @@ struct EmptyCellView: View {
       .onTapGesture(perform: onFocus)
     }
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("Empty cell \(name). Drop a window here.")
+    .accessibilityLabel(
+      isHiddenCell
+        ? "Cell \(name). \(ListFormatter.localizedString(byJoining: hiddenApps)) hidden."
+        : "Empty cell \(name). Drop a window here."
+    )
     .accessibilityAddTraits(.isButton)
-    .accessibilityAction(named: "Focus cell", onFocus)
+    .accessibilityAction(named: isHiddenCell ? "Show windows" : "Focus cell", onFocus)
   }
+
+  private var isHiddenCell: Bool { !hiddenApps.isEmpty }
 
   /// The installed slot apps, in slot order.
   private var apps: [(name: String, bundleID: String, url: URL)] {

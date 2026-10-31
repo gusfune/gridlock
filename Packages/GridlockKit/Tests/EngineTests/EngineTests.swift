@@ -598,10 +598,12 @@ struct EngineTests {
     engine.appHidden(pid: 100)
     header = try #require(engine.headers.first { $0.cell == code })
     #expect(header.activeWindow == nil && header.windowFrame == nil)
+    // The overlay fills the body, so the hidden cell keeps a background.
+    #expect(header.bodyFrame != nil && !header.isRemovable)
 
     engine.appUnhidden(pid: 100)
     header = try #require(engine.headers.first { $0.cell == code })
-    #expect(header.activeWindow == 1)
+    #expect(header.activeWindow == 1 && header.bodyFrame == nil)
   }
 
   @Test("the audit puts back a window that moved with no event, but not a hidden one")

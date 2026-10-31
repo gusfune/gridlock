@@ -64,7 +64,7 @@ Each cell has a header. The header shows these controls from left to right:
 
 Hover over a control to see its label.
 
-An empty cell shows "Drop a window here" in its body. Drag a window or a tab in, or click the cell so the next new window goes there. A cell from a blueprint also shows "Open <app>" buttons for the installed apps of its slot.
+An empty cell shows "Drop a window here" in its body. Drag a window or a tab in, or click the cell so the next new window goes there. A cell from a blueprint also shows "Open <app>" buttons for the installed apps of its slot. When you hide every app of a cell with Cmd-H, the cell keeps a background that names the hidden apps. Click the background to show the active tab again.
 
 To start from a ready grid, open the menu and choose "Apply blueprint…" in the section of a display. A window opens on that display. Pick a blueprint and click Apply. Gridlock replaces the layout of the visible workspace and moves each open window into the cell of its app. The built-in blueprints are Focus (editor and browser), Code (editor, browser, and terminal), Comms (chat, mail, and calendar), Columns, Quarters, and Wide. A new window of a slot app goes to its slot cell; a `[[rule]]` wins over a slot. Cells that no window fills stay empty until their first window. "Reset to config layout" in the same window brings back the TOML layout.
 
