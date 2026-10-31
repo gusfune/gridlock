@@ -1,4 +1,4 @@
-.PHONY: generate build run test integration format release
+.PHONY: generate build run install test integration format release
 
 APP := .build/xcode/Build/Products/Debug/Gridlock.app
 
@@ -11,6 +11,16 @@ build: generate
 run: build
 	-pkill -x Gridlock
 	open $(APP)
+
+# Builds Release and replaces /Applications/Gridlock.app. The old copy goes to the Trash, so the
+# install can be undone. Gridlock quits first, so it gives back the windows it hid.
+install: generate
+	xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release -derivedDataPath .build/xcode -quiet build
+	-osascript -e 'tell application id "dev.gridlock.Gridlock" to quit'
+	@for i in $$(seq 1 20); do pgrep -x Gridlock >/dev/null || break; sleep 0.5; done
+	@if [ -d /Applications/Gridlock.app ]; then mv /Applications/Gridlock.app "$$HOME/.Trash/Gridlock-$$(date +%Y%m%d-%H%M%S).app"; fi
+	ditto .build/xcode/Build/Products/Release/Gridlock.app /Applications/Gridlock.app
+	open /Applications/Gridlock.app
 
 test:
 	cd Packages/GridlockKit && swift test
