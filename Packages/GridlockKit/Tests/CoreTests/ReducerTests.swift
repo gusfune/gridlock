@@ -447,6 +447,23 @@ struct ReducerCellEditTests {
     #expect(ruled.workspaces[0].layout == state.workspaces[0].layout)
   }
 
+  @Test("a fixed layout stacks a new window as a tab and keeps a cell that loses its last window")
+  func fixedLayout() throws {
+    let start = run(
+      try makeState(),
+      [.setFixedLayout(workspace: "dev", isOn: true), .windowAppeared(window(1, app: slack)), .focus(chat)]
+    ).0
+    #expect(start.workspaces[0].isFixedLayout)
+    var state = reduce(start, .windowAppeared(window(2))).0
+    #expect(state.workspaces[0].layout == start.workspaces[0].layout)
+    #expect(state.contents(of: chat)?.windows == [1, 2])
+    state = run(state, [.windowGone(1), .windowGone(2), .removeEmptyCells]).0
+    #expect(state.workspaces[0].layout == start.workspaces[0].layout)
+
+    let unfixed = run(start, [.setFixedLayout(workspace: "dev", isOn: false), .windowAppeared(window(2))]).0
+    #expect(unfixed.workspaces[0].layout.cellIDs == ["code", "chat", "chat-2"])
+  }
+
   @Test("a new window takes an empty focused cell, and stacks in a cell with tabs on")
   func newWindowFillsOrStacks() throws {
     let empty = run(try makeState(), [.focus(chat), .windowAppeared(window(1))]).0

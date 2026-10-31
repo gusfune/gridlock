@@ -49,6 +49,8 @@ public enum Event: Sendable, Hashable {
   /// Sets the ratios of the top split of a workspace. Ignored unless there is one ratio per part,
   /// each above 0, with a sum of 1.
   case setRatios(workspace: String, ratios: [Double])
+  /// Turns the fixed layout of a workspace on or off. See `Workspace.isFixedLayout`.
+  case setFixedLayout(workspace: String, isOn: Bool)
   /// Grows a cell so its window area is at least `width` by `height`, such as the smallest size its
   /// window accepts. The other parts of the nearest split on each axis give up the space in
   /// proportion. A cell takes at most `State.maxFitShare` of a split.
@@ -174,6 +176,10 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     next.removeCell()
   case .setRatios(let workspace, let ratios):
     next.setRatios(workspace, ratios)
+  case .setFixedLayout(let workspace, let isOn):
+    if let index = next.workspaceIndex(workspace) {
+      next.workspaces[index].isFixedLayout = isOn
+    }
   case .fitCell(let ref, let width, let height):
     next.fitCell(ref, width: width, height: height)
   case .removeEmptyCells:
@@ -462,8 +468,9 @@ extension State {
   }
 
   /// Removes every empty cell of the workspaces in `names` that is not the last cell of its workspace.
+  /// A workspace with a fixed layout keeps its empty cells.
   fileprivate mutating func removeEmptyCells(in names: Set<String>) {
-    for workspace in workspaces where names.contains(workspace.name) {
+    for workspace in workspaces where names.contains(workspace.name) && !workspace.isFixedLayout {
       for cell in workspace.layout.cellIDs {
         removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
       }
@@ -499,7 +506,7 @@ extension State {
   /// Removes the cells that held windows in `previous` and hold none now, so the grid has no empty
   /// slots. A cell that was already empty (a new split) stays.
   fileprivate mutating func removeEmptiedCells(since previous: State) {
-    for workspace in previous.workspaces {
+    for workspace in previous.workspaces where !workspace.isFixedLayout {
       for (cell, contents) in workspace.cells.sorted(by: { $0.key < $1.key }) where !contents.windows.isEmpty
       {
         removeEmptyCell(CellRef(workspace: workspace.name, cell: cell))
@@ -849,11 +856,12 @@ extension State {
     return CellRef(workspace: ref.workspace, cell: id)
   }
 
-  /// The cell for a new window with no hint and no rule: `focused` when it is empty or has tabs on,
-  /// else a new half of `focused`, split along its longer side.
+  /// The cell for a new window with no hint and no rule: `focused` when it is empty, has tabs on, or
+  /// is in a fixed layout, else a new half of `focused`, split along its longer side.
   private mutating func cellForNewWindow(_ focused: CellRef) -> CellRef {
     guard let index = workspaceIndex(focused.workspace), let contents = contents(of: focused),
-      !contents.windows.isEmpty, !workspaces[index].tabbedCells.contains(focused.cell),
+      !contents.windows.isEmpty, !workspaces[index].isFixedLayout,
+      !workspaces[index].tabbedCells.contains(focused.cell),
       let frame = frames(of: workspaces[index])?.cells[focused.cell]?.cell
     else {
       return focused
@@ -1108,7 +1116,8 @@ extension Event {
   /// to its cell, and a split, a reload, or a display change does not take windows away.
   fileprivate var removesEmptiedCells: Bool {
     switch self {
-    case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .fitCell,
+    case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .setFixedLayout,
+      .fitCell,
       .removeEmptyCells, .pruneEmptyCells, .applyLayout, .spacesObserved, .toggleScratchpad,
       .moveToScratchpad:
       false

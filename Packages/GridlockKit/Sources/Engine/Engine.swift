@@ -1476,7 +1476,7 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
       .reconfigure,
-      .setRatios, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
+      .setRatios, .setFixedLayout, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.
     case .toggleFloat:

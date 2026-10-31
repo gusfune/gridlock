@@ -12,12 +12,17 @@ public struct StoredLayout: Codable, Sendable, Equatable {
   public let tabs: [CellID]?
   /// The blueprint slots by cell. `nil` without slots and in files from before blueprints.
   public let slots: [CellID: [String]]?
+  /// `true` for a fixed layout. `nil` when off and in files from before fixed layouts.
+  public let fixed: Bool?
 
-  public init(base: String, layout: String, tabs: [CellID]? = nil, slots: [CellID: [String]]? = nil) {
+  public init(
+    base: String, layout: String, tabs: [CellID]? = nil, slots: [CellID: [String]]? = nil, fixed: Bool? = nil
+  ) {
     self.base = base
     self.layout = layout
     self.tabs = tabs
     self.slots = slots
+    self.fixed = fixed
   }
 }
 
@@ -118,6 +123,8 @@ private func applying(
     var layout = base.layout
     var tabs: Set<CellID> = []
     var slots: [CellID: [String]] = [:]
+    // The fixed setting outlives a dropped edit: it is about the workspace, not one layout.
+    let isFixed = overrides[base.name]?.fixed ?? false
     if let override = overrides[base.name] {
       consumed.insert(base.name)
       if override.base == base.layout.dsl, let edited = try? parseLayout(override.layout) {
@@ -128,7 +135,9 @@ private func applying(
         dropped.append(base.name)
       }
     }
-    return Workspace(name: base.name, display: base.display, layout: layout, tabbedCells: tabs, slots: slots)
+    return Workspace(
+      name: base.name, display: base.display, layout: layout, tabbedCells: tabs, slots: slots,
+      isFixedLayout: isFixed)
   }
   return WorkspacePlan(workspaces: workspaces, droppedOverrides: dropped, consumedOverrides: consumed)
 }
@@ -183,21 +192,24 @@ public func rebasedOverrides(_ overrides: [String: StoredLayout], from old: Layo
       return stored
     }
     let layout = Layout.split(axis: axis, ratios: ratios, children: children)
-    return StoredLayout(base: new.dsl, layout: layout.dsl, tabs: stored.tabs, slots: stored.slots)
+    return StoredLayout(
+      base: new.dsl, layout: layout.dsl, tabs: stored.tabs, slots: stored.slots, fixed: stored.fixed)
   }
 }
 
 /// The layout edits of `state`: every workspace whose layout differs from its base in `config`, or
-/// that has a cell with tabs on or a blueprint slot.
+/// that has a cell with tabs on, a blueprint slot, or a fixed layout.
 public func layoutOverrides(of state: State, config: Config) -> [String: StoredLayout] {
   var overrides: [String: StoredLayout] = [:]
   for workspace in state.workspaces {
     let base = config.baseLayout(of: workspace.name).dsl
     let layout = workspace.layout.dsl
-    if layout != base || !workspace.tabbedCells.isEmpty || !workspace.slots.isEmpty {
+    if layout != base || !workspace.tabbedCells.isEmpty || !workspace.slots.isEmpty || workspace.isFixedLayout
+    {
       let tabs = workspace.tabbedCells.isEmpty ? nil : workspace.tabbedCells.sorted()
       let slots = workspace.slots.isEmpty ? nil : workspace.slots
-      overrides[workspace.name] = StoredLayout(base: base, layout: layout, tabs: tabs, slots: slots)
+      overrides[workspace.name] = StoredLayout(
+        base: base, layout: layout, tabs: tabs, slots: slots, fixed: workspace.isFixedLayout ? true : nil)
     }
   }
   return overrides

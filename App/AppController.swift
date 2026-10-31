@@ -845,11 +845,18 @@ final class AppController: NSObject {
         entry.isEnabled = !isPaused
         items.append(entry)
       }
-      if let workspace = state.workspaces.first(where: { $0.name == visible }),
-        let ratio = ratioItem(workspace)
-      {
-        ratio.indentationLevel = 1
-        items.append(ratio)
+      if let workspace = state.workspaces.first(where: { $0.name == visible }) {
+        if let ratio = ratioItem(workspace) {
+          ratio.indentationLevel = 1
+          items.append(ratio)
+        }
+        let fixed = withSymbol(item("Fixed layout", #selector(toggleFixedLayout(_:))), "lock.rectangle")
+        fixed.representedObject = workspace.name
+        fixed.state = workspace.isFixedLayout ? .on : .off
+        fixed.toolTip = "Keeps the cells of this workspace. New windows join the focused cell as tabs."
+        fixed.indentationLevel = 1
+        fixed.isEnabled = !isPaused
+        items.append(fixed)
       }
       if visible != nil, !isPaused {
         let blueprints = withSymbol(
@@ -999,6 +1006,14 @@ final class AppController: NSObject {
     let parent = NSMenuItem(title: "Split ratio: \(current)", action: nil, keyEquivalent: "")
     parent.submenu = submenu
     return withSymbol(parent, "rectangle.split.2x1")
+  }
+
+  /// "Fixed layout": turns the fixed layout of the workspace in `representedObject` on or off.
+  @objc private func toggleFixedLayout(_ sender: NSMenuItem) {
+    guard let workspace = sender.representedObject as? String else {
+      return
+    }
+    engine?.send(.setFixedLayout(workspace: workspace, isOn: sender.state != .on))
   }
 
   @objc private func setRatio(_ sender: NSMenuItem) {
