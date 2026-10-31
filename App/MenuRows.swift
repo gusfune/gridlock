@@ -25,12 +25,14 @@ final class MenuTilesModel {
     self.tiles = tiles
   }
 
-  func flip(_ id: String) {
-    guard let index = tiles.firstIndex(where: { $0.id == id }) else {
+  /// Sets a tile and sends the change. A repeated value does nothing: the menu can deliver one
+  /// click twice, and a blind toggle undid the first change.
+  func set(_ id: String, isOn: Bool) {
+    guard let index = tiles.firstIndex(where: { $0.id == id }), tiles[index].isOn != isOn else {
       return
     }
-    tiles[index].isOn.toggle()
-    tiles[index].onChange(tiles[index].isOn)
+    tiles[index].isOn = isOn
+    tiles[index].onChange(isOn)
   }
 }
 
@@ -112,7 +114,7 @@ struct MenuTilesView: View {
         .accessibilityAddTraits(.isHeader)
       LazyVGrid(columns: columns, spacing: 6) {
         ForEach(model.tiles) { tile in
-          Toggle(isOn: Binding(get: { tile.isOn }, set: { _ in model.flip(tile.id) })) {
+          Toggle(isOn: Binding(get: { tile.isOn }, set: { model.set(tile.id, isOn: $0) })) {
             Label(tile.id, systemImage: tile.symbol)
           }
           .toggleStyle(TileToggleStyle(isHovered: model.hoveredTile == tile.id))
