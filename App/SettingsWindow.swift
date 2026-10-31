@@ -18,6 +18,8 @@ struct SettingsValues: Equatable {
   var showsWindowIDs = false
   var showsFocusBorder = false
   var showsTabPreviews = true
+  /// `true` when Gridlock is a login item. macOS keeps this state, not Gridlock.
+  var opensAtLogin = false
   var isControlSocketOn = false
   var socketPath = ""
   /// The `managed-apps` list. When it is set, Gridlock manages only these apps.
@@ -53,6 +55,7 @@ enum SettingsCommand {
   case showsWindowIDs(Bool)
   case focusBorder(Bool)
   case tabPreviews(Bool)
+  case opensAtLogin(Bool)
   case controlSocket(Bool)
   /// Turns management of one app on or off.
   case manages(bundleID: String, isOn: Bool)
@@ -297,6 +300,10 @@ private struct BehaviourTab: View {
   var body: some View {
     Form {
       Section {
+        Toggle(isOn: binding(model, \.opensAtLogin, SettingsCommand.opensAtLogin)) {
+          Text("Open at login")
+          Text("Starts Gridlock when you log in to the Mac.")
+        }
         Toggle(isOn: binding(model, \.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs)) {
           Text("Split moves only the active browser tab")
           Text("Off: a split moves the whole browser window.")

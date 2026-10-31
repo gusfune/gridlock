@@ -6,6 +6,7 @@ import GridlockCore
 import GridlockEngine
 import GridlockHotkeys
 import GridlockIPC
+import ServiceManagement
 
 /// Owns the status item, the engine, the window tracker, and the Space sentinels or the Space control.
 ///
@@ -1065,6 +1066,7 @@ final class AppController: NSObject {
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
       showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
       showsTabPreviews: Self.showsTabPreviews,
+      opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(),
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
@@ -1110,6 +1112,8 @@ final class AppController: NSObject {
       if isOn && !hasScreenRecordingAccess() {
         CGRequestScreenCaptureAccess()
       }
+    case .opensAtLogin(let isOn):
+      setOpensAtLogin(isOn)
     case .controlSocket(let isOn):
       setControlSocket(isOn)
     case .showsWindowIDs(let isOn):
@@ -1142,6 +1146,25 @@ final class AppController: NSObject {
       engine.map(dump)
     }
     refreshSettings()
+  }
+
+  /// Adds Gridlock to the login items, or removes it. When the user turned Gridlock off in System
+  /// Settings, `register` asks for approval there, so that pane opens.
+  private func setOpensAtLogin(_ isOn: Bool) {
+    let service = SMAppService.mainApp
+    do {
+      if isOn {
+        try service.register()
+      } else {
+        try service.unregister()
+      }
+      gridlockLog("gridlock: open at login \(isOn ? "on" : "off")")
+    } catch {
+      gridlockLog("gridlock: open at login not changed: \(error)")
+    }
+    if service.status == .requiresApproval {
+      SMAppService.openSystemSettingsLoginItems()
+    }
   }
 
   /// Writes the `[keys]` table and reloads. A conflict or a failed write opens the tab's alert.
