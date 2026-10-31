@@ -70,6 +70,8 @@ public final class Engine {
   /// Windows changed during a mouse drag, with `true` while only the position changed. A moved
   /// window drops on the cell under the cursor at mouse up. A resized window snaps back.
   private var dragged: [WindowID: Bool] = [:]
+  /// Windows whose drag the engine ignored, logged once per drag. Diagnostic for drops that fail.
+  private var ignoredDrags: Set<WindowID> = []
   /// The cell that a drop at the current cursor position goes to.
   public private(set) var dropTarget: CellRef?
   /// What the user drags now: a window or a header. `nil` when no drag is in progress.
@@ -445,6 +447,11 @@ public final class Engine {
   ///   - cursor: The cursor in AX coordinates while the left mouse button is down, else `nil`.
   public func windowMoved(_ id: WindowID, report: FrameReport, cursor: CGPoint?) {
     guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id) else {
+      if cursor != nil, ignoredDrags.insert(id).inserted {
+        log(
+          "engine: drag of window \(id) ignored: placed \(placements[id] != nil), "
+            + "in flight \(inFlight[id, default: 0]), suspended \(isSuspended(window: id))")
+      }
       return
     }
     guard !report.isFullScreen, !report.frame.isClose(to: placement.expected) else {
@@ -467,12 +474,14 @@ public final class Engine {
   public func mouseReleased(at point: CGPoint) {
     let windows = dragged
     dragged = [:]
+    ignoredDrags = []
     dropItem = nil
     setDropTarget(nil)
     for (id, isMove) in windows {
       if isMove, dragEnded(.window(id), at: point) {
         continue
       }
+      log("engine: drag of window \(id) ended at \(point) with no target cell")
       backend.readFrame(of: id) { [weak self] report in
         guard let self, let report, let placement = self.placements[id],
           !report.frame.isClose(to: placement.expected)
