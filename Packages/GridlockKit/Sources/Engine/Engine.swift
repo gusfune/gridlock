@@ -72,6 +72,8 @@ public final class Engine {
   /// Windows changed during a mouse drag, with `true` while only the position changed. A moved
   /// window drops on the cell under the cursor at mouse up. A resized window snaps back.
   private var dragged: [WindowID: Bool] = [:]
+  /// Windows whose drag the engine ignored, logged once per drag. Diagnostic for drops that fail.
+  private var ignoredDrags: Set<WindowID> = []
   /// The cell that a drop at the current cursor position goes to.
   public private(set) var dropTarget: CellRef?
   /// What the user drags now: a window or a header. `nil` when no drag is in progress.
@@ -244,7 +246,8 @@ public final class Engine {
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
-        bodyFrame: contents.windows.isEmpty ? visible[ref]?.window : nil,
+        // A cell with only hidden tabs gets the body too, so Cmd-H does not leave a hole in the grid.
+        bodyFrame: active == nil ? visible[ref]?.window : nil,
         slotApps: workspace.slots[ref.cell] ?? [])
     }
   }
@@ -549,6 +552,12 @@ public final class Engine {
     guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id),
       isEligible(id)
     else {
+      if cursor != nil, ignoredDrags.insert(id).inserted {
+        log(
+          "engine: drag of window \(id) ignored: placed \(placements[id] != nil), "
+            + "in flight \(inFlight[id, default: 0]), suspended \(isSuspended(window: id)), "
+            + "eligible \(isEligible(id))")
+      }
       return
     }
     guard !report.isFullScreen, !report.frame.isClose(to: placement.expected) else {
@@ -571,12 +580,14 @@ public final class Engine {
   public func mouseReleased(at point: CGPoint) {
     let windows = dragged
     dragged = [:]
+    ignoredDrags = []
     dropItem = nil
     setDropTarget(nil)
     for (id, isMove) in windows {
       if isMove, dragEnded(.window(id), at: point) {
         continue
       }
+      log("engine: drag of window \(id) ended at \(point) with no target cell")
       backend.readFrame(of: id) { [weak self] report in
         guard let self, let report, let placement = self.placements[id], self.isEligible(id),
           !report.frame.isClose(to: placement.expected)
@@ -1465,7 +1476,7 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
       .reconfigure,
-      .setRatios, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
+      .setRatios, .setFixedLayout, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.
     case .toggleFloat:

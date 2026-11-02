@@ -6,6 +6,7 @@ import GridlockCore
 import GridlockEngine
 import GridlockHotkeys
 import GridlockIPC
+import ServiceManagement
 
 /// Owns the status item, the engine, the window tracker, and the Space sentinels or the Space control.
 ///
@@ -261,6 +262,7 @@ final class AppController: NSObject {
     engine.splitsBrowserTabs = config.splitBrowserTabs
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     overlay.showsFocusBorder = UserDefaults.standard.bool(forKey: Self.focusBorderKey)
+    overlay.showsTabPreviews = Self.showsTabPreviews
     engine.start()
     startAudits()
     startHotkeys(config.keymap, engine: engine)
@@ -837,19 +839,24 @@ final class AppController: NSObject {
           "Workspace \(workspace.name)\(space)\(apps.isEmpty ? " (empty)" : ": \(apps)")",
           #selector(activateWorkspace(_:)))
         entry.representedObject = workspace.name
-        entry.image = NSImage(
-          systemSymbolName: workspace.name == visible ? "square.grid.2x2.fill" : "square.grid.2x2",
-          accessibilityDescription: nil)
+        _ = withSymbol(entry, workspace.name == visible ? "square.grid.2x2.fill" : "square.grid.2x2")
         entry.state = workspace.name == visible ? .on : .off
         entry.indentationLevel = 1
         entry.isEnabled = !isPaused
         items.append(entry)
       }
-      if let workspace = state.workspaces.first(where: { $0.name == visible }),
-        let ratio = ratioItem(workspace)
-      {
-        ratio.indentationLevel = 1
-        items.append(ratio)
+      if let workspace = state.workspaces.first(where: { $0.name == visible }) {
+        if let ratio = ratioItem(workspace) {
+          ratio.indentationLevel = 1
+          items.append(ratio)
+        }
+        let fixed = withSymbol(item("Fixed layout", #selector(toggleFixedLayout(_:))), "lock.rectangle")
+        fixed.representedObject = workspace.name
+        fixed.state = workspace.isFixedLayout ? .on : .off
+        fixed.toolTip = "Keeps the cells of this workspace. New windows join the focused cell as tabs."
+        fixed.indentationLevel = 1
+        fixed.isEnabled = !isPaused
+        items.append(fixed)
       }
       if visible != nil, !isPaused {
         let blueprints = withSymbol(
@@ -876,41 +883,78 @@ final class AppController: NSObject {
     return names.count > 3 ? "\(shown) +\(names.count - 3)" : shown
   }
 
-  /// "Manage <app>": turns management of the frontmost app on or off. With `managed-apps` set, the
-  /// toggle edits that list; otherwise it edits `ignored-apps`.
-  private func manageAppItem() -> NSMenuItem? {
+  /// The switch tiles of the menu. They write through `apply`, the same path as the settings window.
+  /// The last tile turns management of the frontmost app on or off. With `managed-apps` set, it
+  /// edits that list; otherwise it edits `ignored-apps`.
+  private func menuTiles() -> [MenuTile] {
+    let values = settingsValues()
+    let tiles: [(String, String, String, Bool, (Bool) -> SettingsCommand)] = [
+      (
+        "Focus Border", "square.dashed",
+        "Outlines the focused cell, its header and its window, in the accent colour.",
+        values.showsFocusBorder, SettingsCommand.focusBorder
+      ),
+      (
+        "Tab Previews", "photo.on.rectangle",
+        "Shows a small picture of the window when the pointer rests on a background tab. Needs Screen Recording.",
+        values.showsTabPreviews, SettingsCommand.tabPreviews
+      ),
+      (
+        "Fade Tints", "circle.lefthalf.filled", "Draws the header tints of unfocused cells faint.",
+        values.fadesUnfocusedTints, SettingsCommand.fadeTints
+      ),
+      (
+        "Random Tints", "paintpalette",
+        "Gives each new cell a random header colour that its workspace does not use yet.",
+        values.hasRandomTints, SettingsCommand.randomTints
+      ),
+      (
+        "Rounded Corners", "square.on.square",
+        "Draws headers and tabs with rounded corners. Saved to gridlock.toml.",
+        values.isRounded, SettingsCommand.rounded
+      ),
+      (
+        "Fill Corners", "square.fill.on.square",
+        "Puts the window colour behind its rounded corners. Needs Screen Recording.",
+        values.fillsCorners, SettingsCommand.fillsCorners
+      ),
+      (
+        "Browser Tabs", "safari",
+        "A split moves only the active browser tab. Off: a split moves the whole window.",
+        values.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs
+      ),
+      (
+        "Control Socket", "point.3.connected.trianglepath.dotted",
+        "Lets scripts and the Raycast Find Window command read the layout and run commands.",
+        values.isControlSocketOn, SettingsCommand.controlSocket
+      ),
+    ]
+    let settings = tiles.map { title, symbol, summary, isOn, command in
+      MenuTile(id: title, symbol: symbol, summary: summary, isOn: isOn) { [weak self] in
+        self?.apply(command($0))
+      }
+    }
     guard let app = NSWorkspace.shared.frontmostApplication, let bundleID = app.bundleIdentifier,
       app.processIdentifier != ProcessInfo.processInfo.processIdentifier, app.activationPolicy == .regular
     else {
-      return nil
+      return settings
     }
-    return toggleRow(
-      "Manage \u{201C}\(app.localizedName ?? bundleID)\u{201D}", symbol: "macwindow.badge.plus",
-      isOn: isManaged(bundleID)
-    ) { [weak self] in self?.apply(.manages(bundleID: bundleID, isOn: $0)) }
+    let name = app.localizedName ?? bundleID
+    return settings + [
+      MenuTile(
+        id: "Manage \(name)", symbol: "macwindow.badge.plus",
+        summary: "Puts the windows of \(name) in the grid. Off: Gridlock leaves \(name) alone.",
+        isOn: isManaged(bundleID)
+      ) { [weak self] in self?.apply(.manages(bundleID: bundleID, isOn: $0)) }
+    ]
   }
 
-  /// The switch rows of the menu, in the OmniWM style: each one flips a setting and keeps the menu
-  /// open. They write through `apply`, the same path as the settings window.
-  private func toggleRows() -> [NSMenuItem] {
-    let values = settingsValues()
-    let rows: [(String, String, Bool, (Bool) -> SettingsCommand)] = [
-      ("Focus border", "square.dashed", values.showsFocusBorder, SettingsCommand.focusBorder),
-      (
-        "Fade unfocused tints", "circle.lefthalf.filled", values.fadesUnfocusedTints,
-        SettingsCommand.fadeTints
-      ),
-      ("Random tints", "paintpalette", values.hasRandomTints, SettingsCommand.randomTints),
-      ("Rounded corners", "square.on.square", values.isRounded, SettingsCommand.rounded),
-      ("Split browser tabs", "safari", values.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs),
-      (
-        "Control socket", "point.3.connected.trianglepath.dotted", values.isControlSocketOn,
-        SettingsCommand.controlSocket
-      ),
-    ]
-    return rows.map { title, symbol, isOn, command in
-      toggleRow(title, symbol: symbol, isOn: isOn) { [weak self] in self?.apply(command($0)) }
-    } + [manageAppItem()].compactMap { $0 }
+  /// The version for the menu header, such as `v1.2 beta`.
+  private var versionText: String {
+    let info = Bundle.main.infoDictionary ?? [:]
+    let version = info["CFBundleShortVersionString"] as? String ?? "?"
+    let label = info["GridlockVersionLabel"] as? String ?? ""
+    return label.isEmpty ? "v\(version)" : "v\(version) \(label)"
   }
 
   /// "Scratchpad": shows or hides the scratchpad, with its window count. `nil` while it is empty.
@@ -964,6 +1008,14 @@ final class AppController: NSObject {
     return withSymbol(parent, "rectangle.split.2x1")
   }
 
+  /// "Fixed layout": turns the fixed layout of the workspace in `representedObject` on or off.
+  @objc private func toggleFixedLayout(_ sender: NSMenuItem) {
+    guard let workspace = sender.representedObject as? String else {
+      return
+    }
+    engine?.send(.setFixedLayout(workspace: workspace, isOn: sender.state != .on))
+  }
+
   @objc private func setRatio(_ sender: NSMenuItem) {
     guard let choice = sender.representedObject as? RatioChoice else {
       return
@@ -1002,6 +1054,11 @@ final class AppController: NSObject {
   private static let debugKey = "showsWindowIDs"
   /// The user defaults key of the focus border. A display preference, so it stays out of the TOML.
   private static let focusBorderKey = "showsFocusBorder"
+  /// The user defaults key of the tab previews. On by default; previews still need Screen Recording.
+  private static let tabPreviewsKey = "showsTabPreviews"
+  private static var showsTabPreviews: Bool {
+    UserDefaults.standard.object(forKey: tabPreviewsKey) as? Bool ?? true
+  }
 
   // MARK: Settings window
 
@@ -1023,6 +1080,8 @@ final class AppController: NSObject {
       splitsBrowserTabs: applied.splitBrowserTabs,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
       showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
+      showsTabPreviews: Self.showsTabPreviews,
+      opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(),
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
@@ -1062,6 +1121,14 @@ final class AppController: NSObject {
       UserDefaults.standard.set(isOn, forKey: Self.focusBorderKey)
       overlay?.showsFocusBorder = isOn
       gridlockLog("gridlock: focus border \(isOn ? "on" : "off")")
+    case .tabPreviews(let isOn):
+      UserDefaults.standard.set(isOn, forKey: Self.tabPreviewsKey)
+      overlay?.showsTabPreviews = isOn
+      if isOn && !hasScreenRecordingAccess() {
+        CGRequestScreenCaptureAccess()
+      }
+    case .opensAtLogin(let isOn):
+      setOpensAtLogin(isOn)
     case .controlSocket(let isOn):
       setControlSocket(isOn)
     case .showsWindowIDs(let isOn):
@@ -1094,6 +1161,25 @@ final class AppController: NSObject {
       engine.map(dump)
     }
     refreshSettings()
+  }
+
+  /// Adds Gridlock to the login items, or removes it. When the user turned Gridlock off in System
+  /// Settings, `register` asks for approval there, so that pane opens.
+  private func setOpensAtLogin(_ isOn: Bool) {
+    let service = SMAppService.mainApp
+    do {
+      if isOn {
+        try service.register()
+      } else {
+        try service.unregister()
+      }
+      gridlockLog("gridlock: open at login \(isOn ? "on" : "off")")
+    } catch {
+      gridlockLog("gridlock: open at login not changed: \(error)")
+    }
+    if service.status == .requiresApproval {
+      SMAppService.openSystemSettingsLoginItems()
+    }
   }
 
   /// Writes the `[keys]` table and reloads. A conflict or a failed write opens the tab's alert.
@@ -1129,9 +1215,9 @@ final class AppController: NSObject {
       let entry = item(
         check.isPassing ? check.title : "\(check.title): \(check.advice)", #selector(openSettings(_:)))
       entry.state = check.isPassing ? .on : .off
-      entry.image =
-        check.isPassing
-        ? nil : NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Failing")
+      if !check.isPassing {
+        _ = withSymbol(entry, "exclamationmark.triangle")
+      }
       entry.representedObject = check.settingsURL
       submenu.addItem(entry)
     }
@@ -1282,14 +1368,16 @@ extension AppController: NSMenuDelegate {
   /// Rebuilds the menu each time it opens, so it shows the current state.
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
-    menu.addItem(label(status))
+    menu.addItem(
+      hostedMenuItem(
+        MenuHeaderView(isManaging: engine?.isManaging == true, status: status, version: versionText)))
     switch loader.status {
     case .defaults:
-      menu.addItem(label("Config: defaults (no gridlock.toml)"))
+      menu.addItem(withSymbol(label("Config: defaults (no gridlock.toml)"), "doc.text"))
     case .loaded:
-      menu.addItem(label("Config: gridlock.toml"))
+      menu.addItem(withSymbol(label("Config: gridlock.toml"), "doc.text"))
     case .invalid(let message):
-      menu.addItem(label("Config error, last valid config in use:"))
+      menu.addItem(withSymbol(label("Config error, last valid config in use:"), "exclamationmark.triangle"))
       menu.addItem(label("  \(message)"))
     }
     if let configNotice {
@@ -1297,9 +1385,7 @@ extension AppController: NSMenuDelegate {
     }
     menu.addItem(setupItem())
     menu.addItem(.separator())
-    for row in toggleRows() {
-      menu.addItem(row)
-    }
+    menu.addItem(hostedMenuItem(MenuTilesView(model: MenuTilesModel(tiles: menuTiles()))))
     if let engine, engine.isManaging {
       for entry in displaySections(engine) {
         menu.addItem(entry)

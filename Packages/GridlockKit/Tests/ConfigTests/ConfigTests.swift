@@ -232,6 +232,27 @@ struct WorkspacePlanTests {
     #expect(plan.workspaces[0].tabbedCells == ["main"])
     #expect(plan.workspaces[1].tabbedCells.isEmpty)
   }
+
+  @Test("a fixed layout saves and comes back in the plan, also when the layout edit is dropped")
+  func savedFixedLayout() throws {
+    let config = try parseConfig("")
+    let state = reduce(
+      State(
+        settings: config.settings, displays: [main],
+        workspaces: planWorkspaces(config, displays: [main], overrides: [:], edition: .pro).workspaces,
+        rules: []),
+      .setFixedLayout(workspace: "1", isOn: true)
+    ).0
+    let overrides = layoutOverrides(of: state, config: config)
+    #expect(overrides["1"]?.fixed == true && overrides["2"] == nil)
+    let data = try JSONEncoder().encode(overrides)
+    let decoded = try JSONDecoder().decode([String: StoredLayout].self, from: data)
+    #expect(
+      planWorkspaces(config, displays: [main], overrides: decoded, edition: .pro).workspaces[0].isFixedLayout)
+    let other = try parseConfig(#"layout = "cell:solo""#)
+    let plan = planWorkspaces(other, displays: [main], overrides: decoded, edition: .pro)
+    #expect(plan.droppedOverrides == ["1"] && plan.workspaces[0].isFixedLayout)
+  }
 }
 
 @Suite("Edition gating")

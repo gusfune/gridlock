@@ -140,10 +140,13 @@ public struct Workspace: Sendable, Hashable {
   /// Blueprint app slots: the bundle IDs whose new windows go to each cell. They rank below
   /// `[[rule]]` and above the focused-cell default. A slot goes away with its cell.
   public internal(set) var slots: [CellID: [String]]
+  /// `true` when Gridlock keeps the layout as it is: a new window joins the focused cell as a tab
+  /// instead of a split, and an emptied cell stays. User commands still change the layout.
+  public internal(set) var isFixedLayout: Bool
 
   public init(
     name: String, display: DisplayID, layout: Layout, tabbedCells: Set<CellID> = [],
-    slots: [CellID: [String]] = [:]
+    slots: [CellID: [String]] = [:], isFixedLayout: Bool = false
   ) {
     self.name = name
     self.display = display
@@ -153,6 +156,7 @@ public struct Workspace: Sendable, Hashable {
     self.tabbedCells = tabbedCells.intersection(layout.cellIDs)
     let ids = Set(layout.cellIDs)
     self.slots = slots.filter { ids.contains($0.key) && !$0.value.isEmpty }
+    self.isFixedLayout = isFixedLayout
   }
 }
 
