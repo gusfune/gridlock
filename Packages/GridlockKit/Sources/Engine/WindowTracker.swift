@@ -79,7 +79,12 @@ public final class WindowTracker: NSObject {
     guard observers[pid] == nil, pid != ProcessInfo.processInfo.processIdentifier else {
       return
     }
-    let bundleID = app.bundleIdentifier ?? ""
+    // A process with no bundle ID, such as the game window a Godot debug run starts, is a bare
+    // executable. Rules and the app lists match bundle IDs and cannot name it, so it stays unmanaged.
+    guard let bundleID = app.bundleIdentifier, !bundleID.isEmpty else {
+      log("tracker: \(app.localizedName ?? "pid \(pid)") has no bundle ID, not managed")
+      return
+    }
     guard isManagedApp(bundleID) else {
       return
     }
