@@ -923,6 +923,34 @@ struct SpacesEngineTests {
     #expect(backend.writes.isEmpty)
   }
 
+  @Test("a Space count change that reloads the config calls back once")
+  func spaceCountReload() throws {
+    let (engine, _, spaces) = try makeSpacesEngine()
+    var countCalls = 0
+    engine.onSpaceCountsChanged = { _ in
+      countCalls += 1
+      let state = engine.state
+      engine.send(.reconfigure(state.settings, workspaces: state.workspaces, rules: state.rules))
+    }
+    spaces.displays["main"] = SpaceLayout.Spaces(user: [10, 11, 12], current: 10)
+    engine.spacesChanged()
+    #expect(countCalls == 1)
+  }
+
+  @Test("a send loop stops at the depth limit")
+  func sendLoop() throws {
+    let (engine, _) = try makeEngine()
+    var sends = 0
+    engine.onChange = {
+      sends += 1
+      let state = engine.state
+      engine.send(.reconfigure(state.settings, workspaces: state.workspaces, rules: state.rules))
+    }
+    let state = engine.state
+    engine.send(.reconfigure(state.settings, workspaces: state.workspaces, rules: state.rules))
+    #expect(sends == Engine.maxSendDepth)
+  }
+
   @Test("a Space switch shows its workspace and leaves the windows of the old Space alone")
   func switchSpace() throws {
     let (engine, backend, spaces) = try makeSpacesEngine()
