@@ -77,8 +77,7 @@ final class AppController: NSObject {
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
-    statusItem.button?.image = NSImage(
-      systemSymbolName: "square.grid.2x2", accessibilityDescription: "Gridlock")
+    statusItem.button?.image = menuBarIcon()
     let menu = NSMenu()
     menu.delegate = self
     statusItem.menu = menu

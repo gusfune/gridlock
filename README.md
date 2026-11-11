@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="App/Assets.xcassets/AboutIcon.imageset/icon-dark.png">
-    <img src="App/Assets.xcassets/AboutIcon.imageset/icon-light.png" alt="Gridlock icon: a grid of parking bays with three cars" width="160" height="160">
+    <img src="App/Assets.xcassets/AboutIcon.imageset/icon-light.png" alt="Gridlock icon: a blueprint grid with a window locked into its top-right cell" width="160" height="160">
   </picture>
 </p>
 
@@ -30,7 +30,7 @@ An ad-hoc build loses the Accessibility permission on each rebuild. To keep it, 
 
 ## First start
 
-1. Open Gridlock. The Welcome window opens, and the menu bar shows a grid icon. Gridlock has no Dock icon.
+1. Open Gridlock. The Welcome window opens, and the menu bar shows the Gridlock icon: one tall cell and two small cells. Gridlock has no Dock icon.
 2. Read the short tour, then click Allow for Accessibility and turn on Gridlock in System Settings. Screen Recording is optional. It gives the window button cover and the corner fill the title-bar colour.
 3. Pick a starting layout, or click "Keep my layout". Gridlock applies the blueprint to your main display a few seconds after it starts.
 4. Click "Start using Gridlock". The button stays off until Accessibility is on. Gridlock does not move windows before you click it.
