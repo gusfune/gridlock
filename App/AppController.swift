@@ -113,6 +113,7 @@ final class AppController: NSObject {
     source.resume()
     terminationSignal = source
     gridlockLog("gridlock: started, pid \(ProcessInfo.processInfo.processIdentifier)")
+    logPreviousCrashes()
     guard WelcomeWindowController.hasCompleted, isAccessibilityTrusted(prompt: false) else {
       // A returning user who lost the grant skips the tour.
       showWelcome(step: WelcomeWindowController.hasCompleted ? .permissions : .welcome)
@@ -1431,6 +1432,10 @@ extension AppController: NSApplicationDelegate {
     socket?.stop()
     gridlockLog("gridlock: quit")
     NSApp.reply(toApplicationShouldTerminate: true)
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    markCleanQuit()
   }
 
   /// Every orderly quit (menu, Apple event, logout, SIGTERM) brings hidden windows back first.

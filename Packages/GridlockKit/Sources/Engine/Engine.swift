@@ -116,6 +116,11 @@ public final class Engine {
   private var nextTransactionID = 0
   /// How long a frame write onto another display, or one carry step, may take.
   var transactionStepTimeout = Duration.seconds(2)
+  /// How many `send` calls run now, one inside the other.
+  private var sendDepth = 0
+  /// The deepest `send` nesting allowed. A reload inside a Space change nests 2 deep, so this
+  /// leaves a big margin.
+  static let maxSendDepth = 16
 
   /// - Parameters:
   ///   - state: The initial Core state.
@@ -147,6 +152,14 @@ public final class Engine {
   /// Applies a Core event, such as a command, and writes the resulting effects.
   public func send(_ event: Event) {
     guard isManaging else {
+      return
+    }
+    sendDepth += 1
+    defer { sendDepth -= 1 }
+    guard sendDepth <= Self.maxSendDepth else {
+      // A callback loop sends events from inside `send`. Drop the event and log it, so the loop
+      // shows in the log and ends before the main thread runs out of stack.
+      log("engine: send nested \(sendDepth) deep, feedback loop suspected; \(event) dropped")
       return
     }
     if case .split(let axis, movesWindow: true) = event, splitTab(axis) {
@@ -1141,11 +1154,15 @@ public final class Engine {
       return
     }
     let layout = spaceDriver.layout()
-    if let old = spaceLayout?.counts, old != layout.counts {
+    let oldCounts = spaceLayout?.counts
+    // Stored before the callback: the callback reloads the config, and that reload calls this
+    // function again. With the old counts still stored, each nested call saw a change and recursed
+    // until the stack overflowed.
+    spaceLayout = layout
+    if let oldCounts, oldCounts != layout.counts {
       log("engine: Space counts changed to \(layout.counts.sorted { $0.key < $1.key }.map(\.value))")
       onSpaceCountsChanged?(layout.counts)
     }
-    spaceLayout = layout
     let windows = owners.keys.filter { transaction?.holds($0) != true }.sorted()
     let spaces = spaceDriver.spaces(of: windows)
     observedSpaces.merge(spaces) { $1 }
