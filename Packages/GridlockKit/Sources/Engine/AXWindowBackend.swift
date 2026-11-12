@@ -123,7 +123,10 @@ public final class AXWindowBackend: WindowBackend {
     }
     executor(for: pid).run(
       { () -> CGRect? in
-        guard let buttons = element.titleBarButtonsFrame, let frame = element.frame else {
+        // Each button is a separate AX read. A window that moves between the reads (a tab that
+        // Chrome is still dragging out) gives a smeared union, so a moving window reads as no buttons.
+        guard let frame = element.frame, let buttons = element.titleBarButtonsFrame, element.frame == frame
+        else {
           return nil
         }
         return buttons.offsetBy(dx: -frame.minX, dy: -frame.minY)
