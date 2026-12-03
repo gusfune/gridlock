@@ -259,8 +259,7 @@ public final class WindowTracker: NSObject {
           return
         }
         if let known = self.backend.element(of: read.id), !CFEqual(known.raw, read.element.raw) {
-          self.log("tracker: window ID \(read.id) reused by a new element")
-          self.engine.windowGone(read.id)
+          self.engine.windowGone(read.id, reason: "window ID reused by a new element")
         }
         then(read)
       })
