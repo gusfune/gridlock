@@ -13,7 +13,7 @@ A new window with no rule goes to the focused cell when that cell is empty or ha
 
 A split of a browser window with more than one tab moves only the active tab. Gridlock presses the browser's own "Move tab to new window" menu item, so the page keeps its history and form state, and puts the new window in the new half. This works in Chrome, Brave, and Safari, and Gridlock also tries it in Chromium, Edge, Vivaldi, and Arc. The menu titles are English. In another UI language, or with one tab, the split moves the whole window. Set `split-browser-tabs = false` to always move the whole window.
 
-Gridlock uses only the public Accessibility API and one private call to read window IDs. It does not need System Integrity Protection changes.
+Gridlock uses the public Accessibility API for windows. It also uses private macOS calls: one reads window IDs, three read Spaces, and one lets the header change the cursor while Gridlock is in the background. It does not need System Integrity Protection changes.
 
 ## Install
 
@@ -199,3 +199,9 @@ The log is `~/Library/Logs/Gridlock/gridlock.log`. "Dump state to log" in Settin
 `make release` needs `TEAM_ID` and `NOTARY_PROFILE` (a `xcrun notarytool store-credentials` profile).
 
 `PLAN.md` has the design and the milestone notes.
+
+## License
+
+Gridlock is free software under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). The full text is in [LICENSE](LICENSE). You can use, change, and share Gridlock. When you share a changed copy, or let users use it over a network, you must give them its source under the same license.
+
+The Raycast extension in `raycast/` stays under the MIT license, because the Raycast Store accepts only MIT extensions.
