@@ -516,16 +516,17 @@ public final class Engine {
       }
     }
     for (id, owner) in owners where owner == pid && !backend.exists(id) {
-      windowGone(id)
+      windowGone(id, reason: "destroyed")
     }
   }
 
-  /// Removes a window that no longer exists.
-  public func windowGone(_ id: WindowID) {
+  /// Removes a window that no longer exists. `reason` goes to the log.
+  public func windowGone(_ id: WindowID, reason: String) {
     tabSplit?.deferred[id] = nil
-    guard owners[id] != nil else {
+    guard let info = infos[id] else {
       return
     }
+    log("engine: \(info.bundleID) window \(id) leaves the grid: \(reason)")
     forget(id)
     send(.windowGone(id))
     finishParticipant(id, isGone: true)
@@ -542,7 +543,7 @@ public final class Engine {
         }
         backend.setFrame(record.restore, of: id) { _ in }
       }
-      windowGone(id)
+      windowGone(id, reason: "app released")
     }
   }
 
@@ -551,7 +552,7 @@ public final class Engine {
     cancelTabSplit(pid: pid)
     hiddenApps.remove(pid)
     for (id, owner) in owners where owner == pid {
-      windowGone(id)
+      windowGone(id, reason: "app quit")
     }
   }
 

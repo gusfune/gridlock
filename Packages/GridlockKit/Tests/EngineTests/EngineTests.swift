@@ -722,7 +722,7 @@ struct EngineTests {
     engine.send(.split(.horizontal))
     engine.windowAppeared(snapshot(8, pid: 200, app: chrome))
     backend.gone.insert(8)
-    engine.windowGone(8)
+    engine.windowGone(8, reason: "test")
     engine.appTerminated(pid: 200)
     backend.answerDetach(.moved(9))
     #expect(engine.state.cell(of: 8) == nil)

@@ -20,8 +20,17 @@ public func windowIDsAbove(_ id: CGWindowID) -> [CGWindowID] {
 }
 
 /// Returns `true` while the window server still knows the window, onscreen or not.
+///
+/// `CGWindowListCopyWindowInfo(.optionIncludingWindow)` returns nothing for an offscreen window,
+/// such as a background native tab or a window on another Space, so it cannot answer this.
 public func windowExists(_ id: CGWindowID) -> Bool {
-  !windowInfo(options: [.optionIncludingWindow], relativeTo: id).isEmpty
+  var value = UnsafeRawPointer(bitPattern: UInt(id))
+  guard let ids = CFArrayCreate(nil, &value, 1, nil),
+    let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]]
+  else {
+    return false
+  }
+  return !list.isEmpty
 }
 
 /// Returns `true` when the window sits above the normal window layer: picture-in-picture, a
