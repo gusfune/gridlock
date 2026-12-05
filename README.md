@@ -14,6 +14,7 @@ Tiling window manager for macOS 14+.
 - Rules send each app to its home cell.
 - More than one window in a cell shows tabs.
 - A window that leaves its cell snaps back.
+- Inspired by [Hyprland](https://hypr.land).
 - Personal project of Gus. Features change without notice.
 - Built in public. Fork it under the [license](#license).
 
@@ -27,7 +28,7 @@ Tiling window manager for macOS 14+.
 
 ## Install
 
-- Download `Gridlock-<version>.zip` from GitHub releases. Move `Gridlock.app` to `/Applications`.
+- Download `Gridlock-<version>.dmg` from GitHub releases. Drag `Gridlock.app` to `Applications`.
 - Not on the Mac App Store. The sandbox blocks window control, and App Review rejects private APIs.
 - From source (needs Xcode):
 
@@ -209,7 +210,7 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 | `make integration` | End-to-end checks. Do not touch the mouse. |
 | `make format` | swift-format |
 | `npm test` in `raycast/` | Raycast tests |
-| `make release VERSION=x.y.z` | Signed, notarized zip and cask. Needs `TEAM_ID` and `NOTARY_PROFILE`. |
+| `make release VERSION=x.y.z` | Signed, notarized zip, dmg, and cask. Needs `TEAM_ID` and `NOTARY_PROFILE`. |
 
 Design notes: `PLAN.md`.
 

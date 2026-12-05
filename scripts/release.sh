@@ -8,14 +8,14 @@
 # such as "1.0.0 Beta 1". The zip, the tag, and the cask keep the full version.
 #
 # Environment:
-#   SIGN_IDENTITY     Code signing identity. Default: "Developer ID Application".
+#   SIGN_IDENTITY     Code signing identity. Default: the Developer ID Application identity of TEAM_ID.
 #   TEAM_ID           Apple team ID of the identity. Required.
 #   NOTARY_PROFILE    notarytool keychain profile. Or the three App Store Connect API key variables:
 #   NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID
 #   Without notary credentials the script signs but does not notarize, and says so.
 #
-# Output in .build/release: Gridlock-<version>.zip and gridlock.rb, the cask with the version and
-# the SHA-256 of the zip filled in.
+# Output in .build/release: Gridlock-<version>.zip, Gridlock-<version>.dmg, and gridlock.rb, the cask
+# with the version and the SHA-256 of the zip filled in.
 set -euo pipefail
 
 version="${1:?usage: scripts/release.sh <version>}"
@@ -41,7 +41,13 @@ if [[ "$version" == *-* ]]; then
   label="$stage${count:+ $count}"
 fi
 team="${TEAM_ID:?set TEAM_ID to the Apple team ID of the Developer ID identity}"
-identity="${SIGN_IDENTITY:-Developer ID Application}"
+# The Developer ID identity of TEAM_ID, so a keychain with more than one team stays unambiguous.
+identity="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
+  sed -n -E "s/.*\"(Developer ID Application: .* \($team\))\"/\1/p" | head -n 1)}"
+if [[ -z "$identity" ]]; then
+  echo "error: no Developer ID Application identity for team $team in the keychain" >&2
+  exit 1
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/.build/release"
 derived="$out/derived"
@@ -61,25 +67,46 @@ xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release \
 codesign --verify --strict --deep "$app"
 codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Runtime)" || true
 
+notarize() {
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait
+  else
+    xcrun notarytool submit "$1" --key "$NOTARY_KEY_PATH" --key-id "${NOTARY_KEY_ID:?}" \
+      --issuer "${NOTARY_ISSUER_ID:?}" --wait
+  fi
+}
+notarized=""
+[[ -n "${NOTARY_PROFILE:-}${NOTARY_KEY_PATH:-}" ]] && notarized=1
+
 ditto -c -k --keepParent "$app" "$zip"
-if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-  xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
-elif [[ -n "${NOTARY_KEY_PATH:-}" ]]; then
-  xcrun notarytool submit "$zip" --key "$NOTARY_KEY_PATH" --key-id "${NOTARY_KEY_ID:?}" \
-    --issuer "${NOTARY_ISSUER_ID:?}" --wait
-else
-  echo "warning: no notary credentials; the zip is signed but not notarized" >&2
-fi
-if [[ -n "${NOTARY_PROFILE:-}${NOTARY_KEY_PATH:-}" ]]; then
+if [[ -n "$notarized" ]]; then
+  notarize "$zip"
   # The ticket is stapled to the app, so the zip is made again after the staple.
   xcrun stapler staple "$app"
   rm "$zip"
   ditto -c -k --keepParent "$app" "$zip"
   spctl --assess --type execute --verbose "$app"
+else
+  echo "warning: no notary credentials; the zip and the dmg are signed but not notarized" >&2
+fi
+
+# The dmg holds the stapled app and an Applications link to drag it onto.
+dmg="$out/Gridlock-$version.dmg"
+dmg_root="$out/dmg"
+mkdir -p "$dmg_root"
+ditto "$app" "$dmg_root/Gridlock.app"
+ln -s /Applications "$dmg_root/Applications"
+hdiutil create -volname Gridlock -srcfolder "$dmg_root" -format UDZO -ov -quiet "$dmg"
+codesign --sign "$identity" --timestamp "$dmg"
+if [[ -n "$notarized" ]]; then
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 fi
 
 sha="$(shasum -a 256 "$zip" | cut -d ' ' -f 1)"
 sed -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
   packaging/gridlock.rb > "$out/gridlock.rb"
 echo "$zip"
+echo "$dmg"
 echo "sha256 $sha"
