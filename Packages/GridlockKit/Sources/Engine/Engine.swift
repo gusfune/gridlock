@@ -515,9 +515,29 @@ public final class Engine {
         tabSplit?.deferred[id] = nil
       }
     }
-    for (id, owner) in owners where owner == pid && !backend.exists(id) {
-      windowGone(id, reason: "destroyed")
+    let shownSpaces = spaceDriver.map { Set($0.layout().displays.values.map(\.current)) }
+    for (id, owner) in owners where owner == pid {
+      if !backend.exists(id) {
+        windowGone(id, reason: "destroyed")
+      } else if isClosedButKept(id, shownSpaces: shownSpaces) {
+        windowGone(id, reason: "closed")
+      }
     }
+  }
+
+  /// `true` for a window that its app closed but keeps offscreen, such as the Settings window of Rex.
+  /// A window on a hidden Space, of a hidden app, or hidden by Gridlock is offscreen too, and stays.
+  /// `shownSpaces` is `nil` in parked mode, where every window is on the shown Space.
+  private func isClosedButKept(_ id: WindowID, shownSpaces: Set<SpaceID>?) -> Bool {
+    guard !backend.isOnscreen(id), !isHidden(id), hideRecords[id] == nil, transaction?.holds(id) != true
+    else {
+      return false
+    }
+    guard let shownSpaces, let space = spaceDriver?.spaces(of: [id])[id] else {
+      // Parked mode, or a window on no Space, which only an ordered-out window is.
+      return true
+    }
+    return shownSpaces.contains(space)
   }
 
   /// Removes a window that no longer exists. `reason` goes to the log.
