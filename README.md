@@ -15,9 +15,13 @@ A split of a browser window with more than one tab moves only the active tab. Gr
 
 Gridlock uses the public Accessibility API for windows. It also uses private macOS calls: one reads window IDs, three read Spaces, and one lets the header change the cursor while Gridlock is in the background. It does not need System Integrity Protection changes.
 
+Gridlock is a personal tool that Gus builds for his own use. Features can come and go when his needs change, with no notice and no compatibility promise. The project is built in public: read it, fork it, and change it as you like, under the terms of the [license](#license).
+
 ## Install
 
 Download `Gridlock-<version>.zip` from the GitHub releases, unzip it, and move `Gridlock.app` to `/Applications`.
+
+Gridlock is not on the Mac App Store, and it cannot be. The Mac App Store requires the App Sandbox, which blocks the Accessibility control of other apps' windows. App Review also rejects the private macOS calls and the synthetic mouse events that Gridlock uses.
 
 From source (Xcode and XcodeGen are necessary):
 
