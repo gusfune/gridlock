@@ -49,9 +49,7 @@ final class BlueprintWindowController {
   }
 
   func show() {
-    // A menu-bar app is not active, so the window would open behind other windows.
-    NSApp.activate()
-    window.makeKeyAndOrderFront(nil)
+    window.showInFront()
   }
 }
 
