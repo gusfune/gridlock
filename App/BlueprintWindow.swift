@@ -115,8 +115,9 @@ struct BlueprintGrid: View {
       VStack(alignment: .leading, spacing: 4) {
         BlueprintPreview(layout: blueprint.layout, isSelected: isSelected)
         Text(blueprint.name).font(.headline)
-        Text(blueprint.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-          .fixedSize(horizontal: false, vertical: true)
+        Text(blueprint.summary).font(.caption).foregroundStyle(.secondary)
+          // Two lines for every card, so a one-line summary does not make a shorter card in the row.
+          .lineLimit(2, reservesSpace: true)
       }
       .padding(8)
       .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
