@@ -726,7 +726,7 @@ final class AppController: NSObject {
     guard isOn else {
       return
     }
-    let server = SocketServer(path: Self.socketURL.path()) { [weak self] in
+    let server = SocketServer(path: Self.socketURL.path(percentEncoded: false)) { [weak self] in
       self?.answer($0) ?? .failure(IPCFailure("Gridlock is quitting"))
     }
     do {
@@ -1082,7 +1082,7 @@ final class AppController: NSObject {
       showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
       showsTabPreviews: Self.showsTabPreviews,
       opensAtLogin: SMAppService.mainApp.status == .enabled,
-      isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(),
+      isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(percentEncoded: false),
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
