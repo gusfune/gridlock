@@ -62,17 +62,23 @@ xcodegen generate --quiet
 xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release \
   -derivedDataPath "$derived" -quiet \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
-  OTHER_CODE_SIGN_FLAGS="--timestamp" MARKETING_VERSION="$number" VERSION_LABEL="$label" \
+  CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp" MARKETING_VERSION="$number" VERSION_LABEL="$label" \
   build
 codesign --verify --strict --deep "$app"
 codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Runtime)" || true
 
+# notarytool exits 0 for an Invalid submission too, so the status line decides.
 notarize() {
+  local result
   if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-    xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait
+    result="$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait | tee /dev/stderr)"
   else
-    xcrun notarytool submit "$1" --key "$NOTARY_KEY_PATH" --key-id "${NOTARY_KEY_ID:?}" \
-      --issuer "${NOTARY_ISSUER_ID:?}" --wait
+    result="$(xcrun notarytool submit "$1" --key "$NOTARY_KEY_PATH" --key-id "${NOTARY_KEY_ID:?}" \
+      --issuer "${NOTARY_ISSUER_ID:?}" --wait | tee /dev/stderr)"
+  fi
+  if ! grep -q "status: Accepted" <<<"$result"; then
+    echo "error: notarization of $1 failed; run xcrun notarytool log <id> for the reason" >&2
+    exit 1
   fi
 }
 notarized=""
