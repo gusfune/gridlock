@@ -506,6 +506,21 @@ struct EngineTests {
     #expect(engine.state.cell(of: 2) == nil)
   }
 
+  @Test("a window that its app closed but keeps offscreen leaves; a window of a hidden app stays")
+  func closedButKept() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2))
+    engine.windowAppeared(snapshot(3, pid: 200))
+    backend.offscreen = [2, 3]
+    engine.appHidden(pid: 200)
+    engine.windowsMaybeGone(pid: 100)
+    engine.windowsMaybeGone(pid: 200)
+    #expect(engine.state.cell(of: 1) != nil)
+    #expect(engine.state.cell(of: 2) == nil)
+    #expect(engine.state.cell(of: 3) != nil)
+  }
+
   @Test("a closed hidden window drops its hide record")
   func hiddenGone() throws {
     let (engine, backend) = try makeEngine()
@@ -949,6 +964,18 @@ struct SpacesEngineTests {
     let state = engine.state
     engine.send(.reconfigure(state.settings, workspaces: state.workspaces, rules: state.rules))
     #expect(sends == Engine.maxSendDepth)
+  }
+
+  @Test("an offscreen window on a hidden Space stays; on the shown Space it counts as closed")
+  func closedButKeptOnSpace() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    backend.offscreen = [1]
+    spaces.switchTo(11)
+    engine.windowsMaybeGone(pid: 100)
+    #expect(engine.state.cell(of: 1) != nil)
+    spaces.switchTo(10)
+    engine.windowsMaybeGone(pid: 100)
+    #expect(engine.state.cell(of: 1) == nil)
   }
 
   @Test("a Space switch shows its workspace and leaves the windows of the old Space alone")
