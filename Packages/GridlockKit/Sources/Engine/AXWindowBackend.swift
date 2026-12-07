@@ -27,6 +27,16 @@ public final class AXWindowBackend: WindowBackend {
     windows[id]?.element
   }
 
+  /// Unregisters the window whose element is `element`, and returns its ID. `CFEqual` needs no IPC,
+  /// so it works on a destroyed element.
+  public func removeWindow(of element: AXElement) -> WindowID? {
+    guard let id = windows.first(where: { CFEqual($0.value.element.raw, element.raw) })?.key else {
+      return nil
+    }
+    windows[id] = nil
+    return id
+  }
+
   /// Registers the element of a window, so writes can reach it.
   public func register(_ element: AXElement, id: WindowID, pid: Int32) {
     windows[id] = (pid, element)

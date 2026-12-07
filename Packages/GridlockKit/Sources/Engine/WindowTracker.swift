@@ -158,6 +158,9 @@ public final class WindowTracker: NSObject {
         // Window IDs grow, so ID order is creation order, which restore hints match on.
         for read in windows.sorted(by: { $0.id < $1.id })
         where !self.isFloatingLevel(read, bundleID: bundleID) {
+          // A window found only by a scan (an app that launched hidden) sent no created event, so
+          // nothing watches it yet. Without this, its destroy event never comes and it stays a tab.
+          self.observers[pid]?.watchWindow(read.element)
           self.engine.windowAppeared(
             self.snapshot(read, pid: pid, bundleID: bundleID), isNearPosition: isNearPosition)
         }
@@ -207,6 +210,11 @@ public final class WindowTracker: NSObject {
         }
       }
     case .elementDestroyed:
+      // Safari and Terminal keep a closed window in the window server, and a native background tab
+      // looks the same there. Only the destroy event of the window element itself proves the close.
+      if let id = backend.removeWindow(of: element) {
+        engine.windowGone(id, reason: "destroyed")
+      }
       checkGone(pid: pid)
       // The window server keeps a closing window until its close animation ends (259 ms for TextEdit).
       Task { @MainActor [weak self] in
