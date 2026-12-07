@@ -188,9 +188,17 @@ final class SettingsWindowController {
   }
 
   func show() {
-    // A menu-bar app is not active, so the window would open behind other windows.
+    window.showInFront()
+  }
+}
+
+extension NSWindow {
+  /// Activates Gridlock and shows the window in front. A menu-bar app is not active, and activation
+  /// from the status menu is cooperative and can fail, so the window is ordered in front anyway.
+  func showInFront() {
     NSApp.activate()
-    window.makeKeyAndOrderFront(nil)
+    makeKeyAndOrderFront(nil)
+    orderFrontRegardless()
   }
 }
 

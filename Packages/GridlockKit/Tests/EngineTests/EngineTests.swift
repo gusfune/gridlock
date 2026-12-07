@@ -1005,6 +1005,19 @@ struct SpacesEngineTests {
     #expect(engine.state.cell(of: 3) == nil)
   }
 
+  @Test("a shown scratchpad window moves to its frame, though it has no cell")
+  func scratchpadShows() throws {
+    let (engine, backend, _) = try makeSpacesEngine()
+    engine.windowFocused(snapshot(1))
+    engine.send(.moveToScratchpad)
+    backend.flush()
+    backend.writes = []
+    engine.send(.toggleScratchpad)
+    backend.flush()
+    let frame = scratchpadFrame(on: CGRect(x: 0, y: 0, width: 1000, height: 600))
+    #expect(backend.writes == [WindowWrite(id: 1, frame: frame)])
+  }
+
   @Test("a Space with no workspace pauses the display, and the return writes the cells again")
   func unmapped() throws {
     let (engine, backend, spaces) = try makeSpacesEngine()

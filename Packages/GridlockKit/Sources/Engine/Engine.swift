@@ -1153,8 +1153,11 @@ public final class Engine {
     guard spaceDriver != nil else {
       return true
     }
-    guard transaction?.holds(id) != true, let ref = state.cell(of: id), state.isActive(ref.workspace),
-      let display = display(of: id), !isPaused(display)
+    // A scratchpad window has no cell, but it shows on the focused display like an active workspace.
+    let isOnActiveWorkspace =
+      state.scratchpad.contains(id) || state.cell(of: id).map { state.isActive($0.workspace) } == true
+    guard transaction?.holds(id) != true, isOnActiveWorkspace, let display = display(of: id),
+      !isPaused(display)
     else {
       return false
     }
