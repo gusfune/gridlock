@@ -10,6 +10,11 @@
 
 Tiling window manager for macOS 14+.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.png">
+  <img src="docs/media/hero-light.png" alt="Gridlock Code blueprint: TextEdit with two tabs on the left, Safari top right, Terminal bottom right, each cell with a header" width="800">
+</picture>
+
 - Fixed grid of cells per workspace.
 - Rules send each app to its home cell.
 - More than one window in a cell shows tabs.
@@ -47,6 +52,8 @@ make run
 4. Click "Start using Gridlock".
 5. Fix any failed check in the Setup submenu.
 
+<img src="docs/media/welcome.png" alt="Welcome window, Pick a starting layout page with the six blueprints" width="480">
+
 Setup checks:
 
 - Accessibility on.
@@ -55,6 +62,8 @@ Setup checks:
 - Stage Manager off.
 - macOS edge tiling off.
 - Parked mode only: "Displays have separate Spaces" off, and a free bottom corner per display.
+
+<img src="docs/media/setup.png" alt="Gridlock menu with the control tiles and the Setup submenu, all checks passed" width="480">
 
 ## Workspaces and Spaces
 
@@ -73,6 +82,8 @@ Header, left to right:
 - Remove cell (empty cells only).
 - Header style: background and tint, per cell.
 
+<img src="docs/media/header.png" alt="A cell header: two tabs, then the tabs toggle, split, expand, and style controls" width="800">
+
 Mouse:
 
 - Drag a header onto a cell: swap cells.
@@ -86,6 +97,8 @@ Menu:
 - "Manage <app>": toggle the frontmost app. All regular apps are managed by default.
 - Tiles: Focus Border, Tab Previews, Fade Tints, Random Tints, Rounded Corners, Fill Corners, Browser Tabs, Control Socket.
 
+<img src="docs/media/blueprints.png" alt="Apply blueprint window with the Code blueprint selected" width="480">
+
 Other:
 
 - Window buttons are covered. Click the lock to show them for 15 s.
@@ -93,6 +106,11 @@ Other:
 - Hold a shortcut's modifiers to see key hints on tabs.
 - Scratchpad: not saved across restarts.
 - Tab previews need Screen Recording.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/tabs-dark.png">
+  <img src="docs/media/tabs-light.png" alt="Key hints on every tab while Control-Option is held" width="800">
+</picture>
 
 ## Keys
 
@@ -181,6 +199,8 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 - Display menu: "Split ratio" and "Fixed layout" (no auto splits) per visible workspace.
 - Layout edits save to `~/Library/Application Support/Gridlock/state.json`, per display setup.
 - A TOML layout change replaces the saved edits of that workspace.
+
+<img src="docs/media/settings.png" alt="Settings window, Appearance tab" width="560">
 
 ## Recovery
 
