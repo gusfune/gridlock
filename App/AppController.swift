@@ -569,8 +569,6 @@ final class AppController: NSObject {
     }
   }
 
-  /// An activated app brings its windows above the header panels. Its windows that Gridlock missed
-  /// (not on screen at launch) join the grid now.
   @objc private func appHidden(_ note: Notification) {
     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
       engine?.appHidden(pid: app.processIdentifier)
@@ -580,9 +578,13 @@ final class AppController: NSObject {
   @objc private func appUnhidden(_ note: Notification) {
     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
       engine?.appUnhidden(pid: app.processIdentifier)
+      // An app that launched hidden has windows Gridlock never saw. They join the grid now.
+      tracker?.rescan(app)
     }
   }
 
+  /// An activated app brings its windows above the header panels. Its windows that Gridlock missed
+  /// (not on screen at launch) join the grid now.
   @objc private func appActivated(_ note: Notification) {
     overlay?.scheduleReorder()
     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
