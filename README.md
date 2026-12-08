@@ -33,7 +33,16 @@ Tiling window manager for macOS 14+.
 
 ## Install
 
-- Download `Gridlock-<version>.dmg` from GitHub releases. Drag `Gridlock.app` to `Applications`.
+- Needs macOS 14 or later on Apple silicon.
+- Homebrew:
+
+```sh
+brew install --cask gusfune/tap/gridlock
+```
+
+- Or download `Gridlock-<version>.dmg` from GitHub releases. Drag `Gridlock.app` to `Applications`.
+- Gridlock updates itself. See [Updates](#updates).
+- From 1.0.0 or 1.1.0: install 1.1.1 or later by hand once. Gridlock 1.1.1 has a new bundle ID, so the old updater cannot install it. Then grant Accessibility again.
 - Not on the Mac App Store. The sandbox blocks window control, and App Review rejects private APIs.
 - From source (needs Xcode):
 
