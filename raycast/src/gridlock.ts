@@ -5,19 +5,19 @@ import { promisify } from "node:util"
 const execFileAsync = promisify(execFile)
 
 /**
- * JXA script that posts `argv[0]` as the `dev.gridlock.command` distributed notification, the
+ * JXA script that posts `argv[0]` as the `com.duckrubberduck.gridlock.command` distributed notification, the
  * channel the app observes in `AppController`. Node cannot post a distributed notification, so the
  * ObjC bridge of `osascript` does it. The command goes in as an argument, never into the source.
  */
 const postScript = `
 ObjC.import("AppKit")
 function run(argv) {
-  const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier("dev.gridlock.Gridlock")
+  const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.duckrubberduck.gridlock")
   if (running.count === 0) {
     return "not-running"
   }
   $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(
-    "dev.gridlock.command", argv[0], $(), true)
+    "com.duckrubberduck.gridlock.command", argv[0], $(), true)
   return "sent"
 }
 `

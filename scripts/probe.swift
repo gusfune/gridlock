@@ -6,4 +6,4 @@ import Foundation
 
 let name = CommandLine.arguments.dropFirst().first ?? "dump"
 DistributedNotificationCenter.default().postNotificationName(
-  Notification.Name("dev.gridlock.command"), object: name, userInfo: nil, deliverImmediately: true)
+  Notification.Name("com.duckrubberduck.gridlock.command"), object: name, userInfo: nil, deliverImmediately: true)

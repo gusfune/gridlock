@@ -12,13 +12,13 @@ import ServiceManagement
 ///
 /// The config comes from `~/.config/gridlock/gridlock.toml` (`ConfigLoader`), and Gridlock reloads
 /// it on save. `Gridlock --restore` brings back every window that Gridlock hid, then exits.
-/// `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits management
+/// `defaults write com.duckrubberduck.gridlock managedApps -array com.apple.TextEdit` limits management
 /// to the listed apps for safe manual tests. It wins over `managed-apps` in the config.
 @MainActor
 final class AppController: NSObject {
   /// Name of the distributed notification that sends a command. The object is the command text.
   /// `scripts/probe.swift` sends it, and the integration tests use it.
-  static let commandNotification = Notification.Name("dev.gridlock.command")
+  static let commandNotification = Notification.Name("com.duckrubberduck.gridlock.command")
   /// The longest wait for apps to take back their windows when Gridlock quits.
   private static let quitTimeout = Duration.seconds(3)
   private static let emptyCellDelay = Duration.seconds(8)
@@ -51,6 +51,8 @@ final class AppController: NSObject {
   private var blueprintWindow: BlueprintWindowController?
   /// The control socket while it is on (`controlSocketKey`).
   private var socket: SocketServer?
+  /// `nil` in builds from source.
+  private var updater: Updater?
   /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
   private var isRecordingKeys = false
   /// Chords that another app held at the last registration.
@@ -77,6 +79,11 @@ final class AppController: NSObject {
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
+    // `--restore` never comes here, so a second process cannot touch the running one's reports.
+    startTelemetry()
+    updater = Updater.makeIfOfficial()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(telemetryChanged), name: .telemetryChanged, object: nil)
     statusItem.button?.image = menuBarIcon()
     let menu = NSMenu()
     menu.delegate = self
@@ -154,6 +161,12 @@ final class AppController: NSObject {
       return
     }
     engine.applyBlueprint(blueprint, to: workspace)
+  }
+
+  @objc private func checkForUpdates() {
+    // A menu-bar app is not active, so the update window would open behind other windows.
+    NSApp.activate()
+    updater?.checkForUpdates()
   }
 
   @objc private func showWelcomeFromMenu() {
@@ -1085,12 +1098,18 @@ final class AppController: NSObject {
       showsTabPreviews: Self.showsTabPreviews,
       opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(percentEncoded: false),
+      isTelemetryOn: isTelemetryEnabled, checksForUpdates: updater?.automaticallyChecks ?? false,
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
 
   private func refreshSettings() {
     settings?.model.values = settingsValues()
+  }
+
+  /// A change on the Welcome page shows in an open Settings window.
+  @objc private func telemetryChanged() {
+    refreshSettings()
   }
 
   /// Writes a setting where it lives. TOML keys go through the loader, so the file stays the one
@@ -1133,6 +1152,10 @@ final class AppController: NSObject {
       setOpensAtLogin(isOn)
     case .controlSocket(let isOn):
       setControlSocket(isOn)
+    case .telemetry(let isOn):
+      setTelemetry(isOn)
+    case .checksForUpdates(let isOn):
+      updater?.automaticallyChecks = isOn
     case .showsWindowIDs(let isOn):
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
@@ -1419,6 +1442,12 @@ extension AppController: NSMenuDelegate {
       menu.addItem(editionItem)
     #endif
     menu.addItem(withSymbol(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)), "hand.wave"))
+    if let updater {
+      menu.addItem(
+        updater.isUpdateWaiting
+          ? withSymbol(item("Update available…", #selector(checkForUpdates)), "arrow.down.circle.fill")
+          : withSymbol(item("Check for Updates…", #selector(checkForUpdates)), "arrow.down.circle"))
+    }
     menu.addItem(withSymbol(item("About Gridlock", #selector(showAbout)), "info.circle"))
     menu.addItem(withSymbol(item("Quit Gridlock", #selector(quit)), "power"))
   }

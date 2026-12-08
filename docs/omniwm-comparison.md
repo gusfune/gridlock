@@ -25,7 +25,7 @@ OmniWM is GPL-2.0-only [^1^]. Gridlock has no license file yet. Do not copy Omni
 | Gestures | 2, 3, or 4-finger swipes, momentum | None |
 | Animations | Display-synced, 60 to 144 Hz | None |
 | Workspace bar | Notch-aware floating island | Menu bar sections per display |
-| IPC | `omniwmctl`, NDJSON over a local socket, query and subscribe, off by default | One-way `dev.gridlock.command` distributed notification |
+| IPC | `omniwmctl`, NDJSON over a local socket, query and subscribe, off by default | One-way `com.duckrubberduck.gridlock.command` distributed notification |
 | Hyper key | One key or mouse button acts as Ctrl-Opt-Shift-Cmd | None |
 | Extras | Quake terminal (libghostty), Hidden Bar, system stats, Menu Anywhere, Keep Awake | Browser tab split, minimum-size alert, title-bar button cover |
 | Permissions | Accessibility, Input Monitoring, Screen Recording optional | Accessibility, Screen Recording optional |

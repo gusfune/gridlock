@@ -149,9 +149,9 @@ test("a stopped Gridlock shows a HUD", async () => {
   assert.deepEqual(hudMessages, ["Gridlock: Gridlock is not running"])
 })
 
-test("the script posts dev.gridlock.command to the Gridlock bundle", async () => {
+test("the script posts com.duckrubberduck.gridlock.command to the Gridlock bundle", async () => {
   await runCommand("grid-zoom")
   const script = execFileCalls[0].args[3]
-  assert.match(script, /"dev\.gridlock\.Gridlock"/)
-  assert.match(script, /"dev\.gridlock\.command", argv\[0\]/)
+  assert.match(script, /"com\.duckrubberduck\.gridlock"/)
+  assert.match(script, /"com\.duckrubberduck\.gridlock\.command", argv\[0\]/)
 })

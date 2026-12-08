@@ -24,7 +24,7 @@ private let textEdit = "com.apple.TextEdit"
 private let finder = "com.apple.finder"
 private let layoutSource = "h(0.6, cell:main, cell:side)"
 private let settings = FrameSettings(gap: 8, headerHeight: 24)
-private let gridlockID = "dev.gridlock.Gridlock"
+private let gridlockID = "com.duckrubberduck.gridlock"
 /// The width of the close, minimize, and zoom group at the left of a header (M8): three 20-pt
 /// buttons, 4 pt of space after them, and the 4-pt header padding.
 private let windowControlsWidth: CGFloat = 68
@@ -90,7 +90,8 @@ private func osascript(_ source: String) -> Int32 {
 
 private func send(_ command: String) {
   DistributedNotificationCenter.default().postNotificationName(
-    Notification.Name("dev.gridlock.command"), object: command, userInfo: nil, deliverImmediately: true)
+    Notification.Name("com.duckrubberduck.gridlock.command"), object: command, userInfo: nil,
+    deliverImmediately: true)
 }
 
 private func isClose(_ a: CGRect?, _ b: CGRect) -> Bool {
@@ -897,7 +898,7 @@ private func run() throws -> Bool {
   let savedState = try? Data(contentsOf: stateURL)
   try? FileManager.default.removeItem(at: stateURL)
   writeConfig(baseConfig)
-  let defaults = UserDefaults(suiteName: "dev.gridlock.Gridlock")
+  let defaults = UserDefaults(suiteName: "com.duckrubberduck.gridlock")
   let savedManaged = defaults?.object(forKey: "managedApps")
   // Finder joins only when it has no windows, so the fixture never tiles the user's Finder windows.
   let managed = windows(of: finder).isEmpty ? [textEdit, finder] : [textEdit]

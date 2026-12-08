@@ -1,12 +1,18 @@
 # XcodeGen spec. Run `make generate` to create Gridlock.xcodeproj (not committed).
 name: Gridlock
 options:
-  bundleIdPrefix: dev.gridlock
+  bundleIdPrefix: com.duckrubberduck
   deploymentTarget:
     macOS: "14.0"
 packages:
   GridlockKit:
     path: Packages/GridlockKit
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 9.36.0
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 configFiles:
   Debug: Config/Signing.xcconfig
   Release: Config/Signing.xcconfig
@@ -28,6 +34,10 @@ targets:
         product: GridlockHotkeys
       - package: GridlockKit
         product: GridlockIPC
+      - package: Sentry
+        product: Sentry
+      - package: Sparkle
+        product: Sparkle
     info:
       path: App/Info.plist
       properties:
@@ -36,14 +46,24 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         GridlockVersionLabel: "$(VERSION_LABEL)"
+        GridlockOfficialBuild: "$(OFFICIAL_BUILD)"
+        # `scripts/release.sh` uploads appcast.xml to each release. `latest` skips pre-releases.
+        SUFeedURL: https://github.com/gusfune/gridlock/releases/latest/download/appcast.xml
+        SUPublicEDKey: "$(SPARKLE_PUBLIC_KEY)"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.gridlock.Gridlock
+        PRODUCT_BUNDLE_IDENTIFIER: com.duckrubberduck.gridlock
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_VERSION: "6.0"
         MARKETING_VERSION: 1.0.0
         # Shown after the version in About. Empty for a final release.
         VERSION_LABEL: Beta 2
+        # YES only in scripts/release.sh. Crash reports are sent only from official builds, whose
+        # binary UUIDs are the same for every user.
+        OFFICIAL_BUILD: "NO"
+        # Sparkle compares this number. `scripts/release.sh` sets it to the commit count of HEAD.
         CURRENT_PROJECT_VERSION: 2
+        # Public half of the EdDSA key that signs updates. The private half is in the release keychain.
+        SPARKLE_PUBLIC_KEY: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     scheme: {}

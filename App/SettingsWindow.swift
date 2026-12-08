@@ -22,6 +22,8 @@ struct SettingsValues: Equatable {
   var opensAtLogin = false
   var isControlSocketOn = false
   var socketPath = ""
+  var isTelemetryOn = false
+  var checksForUpdates = false
   /// The `managed-apps` list. When it is set, Gridlock manages only these apps.
   var managedApps: [String]?
   /// The `ignored-apps` list. It applies only when `managedApps` is `nil`.
@@ -57,6 +59,8 @@ enum SettingsCommand {
   case tabPreviews(Bool)
   case opensAtLogin(Bool)
   case controlSocket(Bool)
+  case telemetry(Bool)
+  case checksForUpdates(Bool)
   /// Turns management of one app on or off.
   case manages(bundleID: String, isOn: Bool)
   /// Binds `command` to `chord` only. `nil` unbinds it. `replacing` is the command that the user
@@ -325,6 +329,22 @@ private struct BehaviourTab: View {
             Text(model.values.socketPath).textSelection(.enabled).font(.caption.monospaced())
           }
         }
+        Toggle(isOn: binding(model, \.isTelemetryOn, SettingsCommand.telemetry)) {
+          Text("Send anonymous crash reports")
+          Text(
+            isOfficialBuild
+              ? "No personal data. Turning it off stops new reports; queued ones can send until Gridlock quits."
+              : officialBuildsOnly)
+        }
+        .disabled(!isOfficialBuild)
+        Toggle(isOn: binding(model, \.checksForUpdates, SettingsCommand.checksForUpdates)) {
+          Text("Check for updates automatically")
+          Text(
+            isOfficialBuild
+              ? "Asks GitHub once a day for a new release. Gridlock asks before it installs one."
+              : "Only official releases check for updates.")
+        }
+        .disabled(!isOfficialBuild)
       }
       Section {
         if listed.isEmpty {
