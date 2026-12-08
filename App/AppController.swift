@@ -77,6 +77,10 @@ final class AppController: NSObject {
 
   /// Builds the menu and starts the engine once onboarding is done and the Accessibility grant exists.
   func start() {
+    // `--restore` never comes here, so a second process cannot touch the running one's reports.
+    startTelemetry()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(telemetryChanged), name: .telemetryChanged, object: nil)
     statusItem.button?.image = menuBarIcon()
     let menu = NSMenu()
     menu.delegate = self
@@ -1091,6 +1095,11 @@ final class AppController: NSObject {
 
   private func refreshSettings() {
     settings?.model.values = settingsValues()
+  }
+
+  /// A change on the Welcome page shows in an open Settings window.
+  @objc private func telemetryChanged() {
+    refreshSettings()
   }
 
   /// Writes a setting where it lives. TOML keys go through the loader, so the file stays the one
