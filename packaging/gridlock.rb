@@ -9,6 +9,7 @@ cask "gridlock" do
   desc "Tiling window manager with fixed grids, home cells, and tabbed cells"
   homepage "https://github.com/gusfune/gridlock"
 
+  auto_updates true
   depends_on macos: ">= :sonoma"
 
   app "Gridlock.app"

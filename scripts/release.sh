@@ -16,9 +16,15 @@
 #   SENTRY_AUTH_TOKEN, SENTRY_ORG, SENTRY_PROJECT
 #                     sentry-cli uploads the dSYMs for crash reports. Without all three, or without
 #                     sentry-cli, the script keeps the dSYMs in .build/dsyms/<version> and says so.
+#   RELEASE_NOTES     Optional Markdown file. The Sparkle update window shows it.
 #
-# Output in .build/release: Gridlock-<version>.zip, Gridlock-<version>.dmg, and gridlock.rb, the cask
-# with the version and the SHA-256 of the zip filled in.
+# The private EdDSA key that signs updates must be in the login keychain. Make it once with
+# generate_keys from .build/release/derived/SourcePackages/artifacts/sparkle/Sparkle/bin, and back it
+# up with generate_keys -x. Without that key, installed copies reject every update.
+#
+# Output in .build/release: Gridlock-<version>.zip, Gridlock-<version>.dmg, appcast.xml, and
+# gridlock.rb, the cask with the version and the SHA-256 of the zip filled in. Upload the zip, the
+# dmg, and appcast.xml to the GitHub release. Installed copies read appcast.xml from the latest release.
 set -euo pipefail
 
 version="${1:?usage: scripts/release.sh <version>}"
@@ -61,12 +67,33 @@ cd "$root"
 rm -rf "$out"
 mkdir -p "$out"
 xcodegen generate --quiet
+xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -derivedDataPath "$derived" -quiet \
+  -resolvePackageDependencies
+sparkle_bin="$derived/SourcePackages/artifacts/sparkle/Sparkle/bin"
+if ! public_key="$("$sparkle_bin/generate_keys" -p 2>/dev/null)"; then
+  echo "error: no Sparkle EdDSA key in the keychain; run $sparkle_bin/generate_keys" >&2
+  exit 1
+fi
+# Sparkle offers an update only when its build number is higher. Releases are cut from main, so the
+# commit count only goes up.
+build="$(git rev-list --count HEAD)"
 # The command-line settings override Config/Signing.xcconfig and Config/Local.xcconfig.
 xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release \
   -derivedDataPath "$derived" -quiet \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
   CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp" MARKETING_VERSION="$number" VERSION_LABEL="$label" \
-  OFFICIAL_BUILD=YES build
+  CURRENT_PROJECT_VERSION="$build" SPARKLE_PUBLIC_KEY="$public_key" OFFICIAL_BUILD=YES build
+
+# Xcode signs the embedded Sparkle.framework but not the helpers inside it, which notarization checks.
+# Inside out: each signature covers the code it contains.
+sign() { codesign --force --sign "$identity" --options runtime --timestamp "$@"; }
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+sign "$sparkle/Versions/B/Autoupdate"
+sign "$sparkle/Versions/B/Updater.app"
+sign "$sparkle"
+sign --preserve-metadata=entitlements,requirements,flags "$app"
 codesign --verify --strict --deep "$app"
 codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Runtime)" || true
 
@@ -126,9 +153,27 @@ if [[ -n "$notarized" ]]; then
   spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 fi
 
+# The appcast lists only this version: Sparkle needs only the newest item.
+feed="$out/feed"
+mkdir -p "$feed"
+cp "$zip" "$feed/"
+if [[ -n "${RELEASE_NOTES:-}" ]]; then
+  cp "$RELEASE_NOTES" "$feed/Gridlock-$version.md"
+fi
+repo="https://github.com/gusfune/gridlock"
+"$sparkle_bin/generate_appcast" --download-url-prefix "$repo/releases/download/v$version/" \
+  --embed-release-notes --full-release-notes-url "$repo/releases" --link "$repo" "$feed"
+mv "$feed/appcast.xml" "$out/appcast.xml"
+# generate_appcast only warns when the app key and the keychain key differ, and leaves the item unsigned.
+if ! grep -q 'sparkle:edSignature=' "$out/appcast.xml"; then
+  echo "error: appcast.xml has no EdDSA signature; installed copies would reject the update" >&2
+  exit 1
+fi
+
 sha="$(shasum -a 256 "$zip" | cut -d ' ' -f 1)"
 sed -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
   packaging/gridlock.rb > "$out/gridlock.rb"
 echo "$zip"
 echo "$dmg"
+echo "$out/appcast.xml"
 echo "sha256 $sha"
