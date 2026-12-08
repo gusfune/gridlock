@@ -37,6 +37,8 @@ Tiling window manager for macOS 14+.
 - Homebrew:
 
 ```sh
+brew tap gusfune/tap
+brew trust --cask gusfune/tap/gridlock
 brew install --cask gusfune/tap/gridlock
 ```
 
