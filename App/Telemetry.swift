@@ -188,3 +188,15 @@ private func scrubStacktrace(_ stacktrace: SentryStacktrace) -> SentryStacktrace
   }
   return SentryStacktrace(frames: frames, registers: [:])
 }
+
+/// The privacy statement. The Welcome page and the README use the same words.
+let telemetryPromise =
+  "Gridlock never puts personal data in a crash report. Reports hold no name, none of your file "
+  + "names or paths, no window titles, and no ID that links two reports to the same Mac. Sentry, "
+  + "which receives the reports, is set not to store IP addresses."
+
+let telemetryTiming =
+  "Turning it off stops new reports at once. Reports made before can still send until Gridlock "
+  + "quits; the next launch deletes them."
+
+let officialBuildsOnly = "Only official releases send crash reports."

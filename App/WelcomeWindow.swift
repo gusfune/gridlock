@@ -55,7 +55,7 @@ final class WelcomeWindowController {
 
 /// The pages of the onboarding window, in order.
 enum WelcomeStep: Int, CaseIterable {
-  case welcome, tour, layout, permissions
+  case welcome, tour, layout, telemetry, permissions
 }
 
 /// One permission that the permissions page shows.
@@ -119,6 +119,7 @@ private struct WelcomeView: View {
         case .welcome: WelcomePage()
         case .tour: TourPage()
         case .layout: LayoutPage(blueprints: blueprints, chosen: $chosen)
+        case .telemetry: TelemetryPage()
         case .permissions: PermissionsPage(granted: granted)
         }
       }
@@ -255,6 +256,77 @@ private struct LayoutPage: View {
       Button("Keep my layout") { chosen = nil }
         .buttonStyle(.link)
         .accessibilityAddTraits(chosen == nil ? .isSelected : [])
+    }
+  }
+}
+
+/// Asks whether to send anonymous crash reports. The toggle writes at once, so a user who leaves
+/// the window open or never reaches the last page keeps the choice.
+private struct TelemetryPage: View {
+  @State private var isOn = isTelemetryEnabled
+
+  private let sent = [
+    "Crash stack traces: code names, and the names of macOS and Gridlock code libraries such as AppKit. Other libraries show as [image].",
+    "The crash type, a code name such as EXC_BAD_ACCESS.",
+    "macOS version, Gridlock version, and Mac model.",
+  ]
+  private let notSent = [
+    "Crash or error messages, file names, or paths.",
+    "Window titles, or the contents of windows and apps.",
+    "Your name, user name, or a device ID.",
+    "What you do in Gridlock.",
+  ]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Crash reports").font(.title.bold())
+      Text(telemetryPromise).bold().fixedSize(horizontal: false, vertical: true)
+      Toggle("Send anonymous crash reports", isOn: $isOn)
+        .disabled(!isOfficialBuild)
+        .onChange(of: isOn) { _, value in
+          if value != isTelemetryEnabled {
+            setTelemetry(value)
+          }
+        }
+      if !isOfficialBuild {
+        Text(officialBuildsOnly).font(.callout).foregroundStyle(.secondary)
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          TelemetryList(title: "Sent", items: sent)
+          TelemetryList(title: "Never sent", items: notSent)
+          Text(telemetryTiming).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .telemetryChanged)) { _ in
+      isOn = isTelemetryEnabled
+    }
+  }
+}
+
+private struct TelemetryList: View {
+  let title: String
+  let items: [String]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.headline)
+      ForEach(items, id: \.self) { item in
+        Label(item, systemImage: "circle.fill")
+          .labelStyle(BulletLabelStyle())
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+private struct BulletLabelStyle: LabelStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      configuration.icon.font(.system(size: 4)).accessibilityHidden(true)
+      configuration.title.fixedSize(horizontal: false, vertical: true)
     }
   }
 }
