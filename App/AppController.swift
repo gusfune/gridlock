@@ -51,6 +51,8 @@ final class AppController: NSObject {
   private var blueprintWindow: BlueprintWindowController?
   /// The control socket while it is on (`controlSocketKey`).
   private var socket: SocketServer?
+  /// `nil` in builds from source.
+  private var updater: Updater?
   /// `true` while a settings recorder listens. No hotkeys are registered meanwhile.
   private var isRecordingKeys = false
   /// Chords that another app held at the last registration.
@@ -79,6 +81,7 @@ final class AppController: NSObject {
   func start() {
     // `--restore` never comes here, so a second process cannot touch the running one's reports.
     startTelemetry()
+    updater = Updater.makeIfOfficial()
     NotificationCenter.default.addObserver(
       self, selector: #selector(telemetryChanged), name: .telemetryChanged, object: nil)
     statusItem.button?.image = menuBarIcon()
@@ -158,6 +161,12 @@ final class AppController: NSObject {
       return
     }
     engine.applyBlueprint(blueprint, to: workspace)
+  }
+
+  @objc private func checkForUpdates() {
+    // A menu-bar app is not active, so the update window would open behind other windows.
+    NSApp.activate()
+    updater?.checkForUpdates()
   }
 
   @objc private func showWelcomeFromMenu() {
@@ -1089,7 +1098,7 @@ final class AppController: NSObject {
       showsTabPreviews: Self.showsTabPreviews,
       opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(percentEncoded: false),
-      isTelemetryOn: isTelemetryEnabled,
+      isTelemetryOn: isTelemetryEnabled, checksForUpdates: updater?.automaticallyChecks ?? false,
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
@@ -1145,6 +1154,8 @@ final class AppController: NSObject {
       setControlSocket(isOn)
     case .telemetry(let isOn):
       setTelemetry(isOn)
+    case .checksForUpdates(let isOn):
+      updater?.automaticallyChecks = isOn
     case .showsWindowIDs(let isOn):
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
@@ -1431,6 +1442,12 @@ extension AppController: NSMenuDelegate {
       menu.addItem(editionItem)
     #endif
     menu.addItem(withSymbol(item("Welcome to Gridlock…", #selector(showWelcomeFromMenu)), "hand.wave"))
+    if let updater {
+      menu.addItem(
+        updater.isUpdateWaiting
+          ? withSymbol(item("Update available…", #selector(checkForUpdates)), "arrow.down.circle.fill")
+          : withSymbol(item("Check for Updates…", #selector(checkForUpdates)), "arrow.down.circle"))
+    }
     menu.addItem(withSymbol(item("About Gridlock", #selector(showAbout)), "info.circle"))
     menu.addItem(withSymbol(item("Quit Gridlock", #selector(quit)), "power"))
   }
