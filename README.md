@@ -226,6 +226,18 @@ Turning it off stops new reports at once. Reports made before can still send unt
 
 To turn reports off from the command line, quit Gridlock, run `defaults write dev.gridlock.Gridlock telemetryEnabled -bool false`, then open Gridlock.
 
+## Updates
+
+Official releases update through [Sparkle](https://sparkle-project.org) from the GitHub releases of this repo. On the second launch, Gridlock asks whether to check automatically. Change the answer in Settings > Behaviour, or use "Check for Updates…" in the menu.
+
+- A check asks GitHub for `appcast.xml` once a day. GitHub sees your IP address and the Gridlock version. Nothing else is sent.
+- Gridlock asks before it installs an update. The install quits Gridlock, which gives back hidden windows first.
+- Each update has an EdDSA signature and the same Developer ID signature, so the Accessibility grant stays.
+- Builds from source never check.
+- Homebrew: the cask is marked `auto_updates`, so `brew upgrade` leaves Gridlock to Sparkle.
+
+To turn checks off from the command line, quit Gridlock, run `defaults write dev.gridlock.Gridlock SUEnableAutomaticChecks -bool false`, then open Gridlock.
+
 ## Recovery
 
 - Parked windows go back on quit, or at next start after a crash.
@@ -254,7 +266,7 @@ To turn reports off from the command line, quit Gridlock, run `defaults write de
 | `make integration` | End-to-end checks. Do not touch the mouse. |
 | `make format` | swift-format |
 | `npm test` in `raycast/` | Raycast tests |
-| `make release VERSION=x.y.z` | Signed, notarized zip, dmg, and cask. Needs `TEAM_ID` and `NOTARY_PROFILE`. |
+| `make release VERSION=x.y.z` | Signed, notarized zip, dmg, Sparkle `appcast.xml`, and cask. Needs `TEAM_ID`, `NOTARY_PROFILE`, and the Sparkle key in the keychain. Upload the zip, dmg, and `appcast.xml` to the release. |
 
 Design notes: `PLAN.md`.
 
