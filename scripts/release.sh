@@ -161,8 +161,11 @@ if [[ -n "${RELEASE_NOTES:-}" ]]; then
   cp "$RELEASE_NOTES" "$feed/Gridlock-$version.md"
 fi
 repo="https://github.com/gusfune/gridlock"
+# Builds up to 132 (1.1.0) have the bundle ID dev.gridlock.Gridlock, and Sparkle refuses an update with
+# another ID. For them the update is informational: Sparkle links to the release to install by hand.
 "$sparkle_bin/generate_appcast" --download-url-prefix "$repo/releases/download/v$version/" \
-  --embed-release-notes --full-release-notes-url "$repo/releases" --link "$repo" "$feed"
+  --embed-release-notes --full-release-notes-url "$repo/releases" --link "$repo/releases/latest" \
+  --informational-update-versions "<133" "$feed"
 mv "$feed/appcast.xml" "$out/appcast.xml"
 # generate_appcast only warns when the app key and the keychain key differ, and leaves the item unsigned.
 if ! grep -q 'sparkle:edSignature=' "$out/appcast.xml"; then
