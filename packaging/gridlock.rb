@@ -10,6 +10,7 @@ cask "gridlock" do
   homepage "https://github.com/gusfune/gridlock"
 
   auto_updates true
+  depends_on arch: :arm64
   depends_on macos: ">= :sonoma"
 
   app "Gridlock.app"
@@ -19,6 +20,7 @@ cask "gridlock" do
   zap trash: [
     "~/.config/gridlock",
     "~/Library/Application Support/Gridlock",
+    "~/Library/Caches/com.duckrubberduck.gridlock",
     "~/Library/Logs/Gridlock",
     "~/Library/Preferences/com.duckrubberduck.gridlock.plist",
   ]
