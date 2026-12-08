@@ -1089,6 +1089,7 @@ final class AppController: NSObject {
       showsTabPreviews: Self.showsTabPreviews,
       opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(percentEncoded: false),
+      isTelemetryOn: isTelemetryEnabled,
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
@@ -1142,6 +1143,8 @@ final class AppController: NSObject {
       setOpensAtLogin(isOn)
     case .controlSocket(let isOn):
       setControlSocket(isOn)
+    case .telemetry(let isOn):
+      setTelemetry(isOn)
     case .showsWindowIDs(let isOn):
       UserDefaults.standard.set(isOn, forKey: Self.debugKey)
       overlay?.showsWindowIDs = isOn
