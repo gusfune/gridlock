@@ -13,6 +13,9 @@
 #   NOTARY_PROFILE    notarytool keychain profile. Or the three App Store Connect API key variables:
 #   NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID
 #   Without notary credentials the script signs but does not notarize, and says so.
+#   SENTRY_AUTH_TOKEN, SENTRY_ORG, SENTRY_PROJECT
+#                     sentry-cli uploads the dSYMs for crash reports. Without all three, or without
+#                     sentry-cli, the script keeps the dSYMs in .build/dsyms/<version> and says so.
 #
 # Output in .build/release: Gridlock-<version>.zip, Gridlock-<version>.dmg, and gridlock.rb, the cask
 # with the version and the SHA-256 of the zip filled in.
@@ -63,9 +66,22 @@ xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release \
   -derivedDataPath "$derived" -quiet \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team" \
   CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--timestamp" MARKETING_VERSION="$number" VERSION_LABEL="$label" \
-  build
+  OFFICIAL_BUILD=YES build
 codesign --verify --strict --deep "$app"
 codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Runtime)" || true
+
+# Crash reports hold only addresses, so Sentry needs these dSYMs to show function names. They are
+# kept outside $out, which the next run deletes.
+dsyms="$root/.build/dsyms/$version"
+rm -rf "$dsyms"
+mkdir -p "$dsyms"
+cp -R "$derived"/Build/Products/Release/*.dSYM "$dsyms/"
+if [[ -n "${SENTRY_AUTH_TOKEN:-}" && -n "${SENTRY_ORG:-}" && -n "${SENTRY_PROJECT:-}" ]] &&
+  command -v sentry-cli >/dev/null; then
+  sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" "$dsyms"
+else
+  echo "warning: dSYMs not uploaded to Sentry; they are in $dsyms" >&2
+fi
 
 # notarytool exits 0 for an Invalid submission too, so the status line decides.
 notarize() {
