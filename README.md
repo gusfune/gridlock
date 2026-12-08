@@ -47,10 +47,11 @@ make run
 ## First start
 
 1. Open Gridlock. It runs in the menu bar.
-2. Allow Accessibility. Screen Recording is optional (title-bar colours, tab previews, corner fill).
-3. Pick a layout, or "Keep my layout".
-4. Click "Start using Gridlock".
-5. Fix any failed check in the Setup submenu.
+2. Pick a layout, or "Keep my layout".
+3. Choose whether to send anonymous crash reports (off by default). See [Telemetry](#telemetry).
+4. Allow Accessibility. Screen Recording is optional (title-bar colours, tab previews, corner fill).
+5. Click "Start using Gridlock".
+6. Fix any failed check in the Setup submenu.
 
 <img src="docs/media/welcome.png" alt="Welcome window, Pick a starting layout page with the six blueprints" width="480">
 
@@ -201,6 +202,29 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 - A TOML layout change replaces the saved edits of that workspace.
 
 <img src="docs/media/settings.png" alt="Settings window, Appearance tab" width="560">
+
+## Telemetry
+
+**Gridlock never puts personal data in a crash report. Reports hold no name, none of your file names or paths, no window titles, and no ID that links two reports to the same Mac. Sentry, which receives the reports, is set not to store IP addresses.**
+
+Crash reports are off by default. Turn them on in the Welcome window or in Settings > Behaviour. Gridlock sends a report only when it crashes or stops on an uncaught exception.
+
+Sent:
+
+- Crash stack traces: code names, and the names of macOS and Gridlock code libraries such as AppKit. Other libraries show as `[image]`.
+- The crash type, a code name such as `EXC_BAD_ACCESS`.
+- macOS version, Gridlock version, and Mac model.
+
+Never sent:
+
+- Crash or error messages, file names, or paths.
+- Window titles, or the contents of windows and apps.
+- Your name, user name, or a device ID.
+- What you do in Gridlock.
+
+Turning it off stops new reports at once. Reports made before can still send until Gridlock quits; the next launch deletes them. Builds from source never send reports.
+
+To turn reports off from the command line, quit Gridlock, run `defaults write dev.gridlock.Gridlock telemetryEnabled -bool false`, then open Gridlock.
 
 ## Recovery
 
