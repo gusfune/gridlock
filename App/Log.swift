@@ -2,7 +2,7 @@
 import Foundation
 import os
 
-private let logger = Logger(subsystem: "dev.gridlock.Gridlock", category: "engine")
+private let logger = Logger(subsystem: "com.duckrubberduck.gridlock", category: "engine")
 
 /// The log file. Engine decisions go here so they can be read after a manual session.
 let logURL = FileManager.default.homeDirectoryForCurrentUser

@@ -351,11 +351,11 @@ M2 result (done): `Packages/GridlockKit/Sources/Engine`, product `GridlockEngine
 - Space sentinels are keyed by display UUID. A display that shows another desktop is suspended; on resume, the engine reads every placed window and snaps back the ones that moved.
 - Header effects are ignored until M3. Display changes are logged only; M5 remaps them.
 
-Config stopgap until M6 (removed in M6, except `managedApps`): each display gets one workspace with the layout from `defaults write dev.gridlock.Gridlock layout '<dsl>'` (default `h(0.6, cell:main, cell:side)`). Rules come from `defaults write dev.gridlock.Gridlock rules -array 'bundle.id=cell' 'bundle.id=float'`.
+Config stopgap until M6 (removed in M6, except `managedApps`): each display gets one workspace with the layout from `defaults write com.duckrubberduck.gridlock layout '<dsl>'` (default `h(0.6, cell:main, cell:side)`). Rules come from `defaults write com.duckrubberduck.gridlock rules -array 'bundle.id=cell' 'bundle.id=float'`.
 
-Commands: `swift scripts/probe.swift <command>` posts `dev.gridlock.command`. Commands are `dump`, `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, and `expand:<h|v|zoom>`, where `<dir>` is `left`, `right`, `up`, or `down`. The log is `~/Library/Logs/Gridlock/gridlock.log`.
+Commands: `swift scripts/probe.swift <command>` posts `com.duckrubberduck.gridlock.command`. Commands are `dump`, `focus:<dir>`, `move:<dir>`, `swap:<dir>`, `split:<h|v>`, and `expand:<h|v|zoom>`, where `<dir>` is `left`, `right`, `up`, or `down`. The log is `~/Library/Logs/Gridlock/gridlock.log`.
 
-Safe manual tests: `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits Gridlock to the listed apps. Without the key, Gridlock manages every regular app.
+Safe manual tests: `defaults write com.duckrubberduck.gridlock managedApps -array com.apple.TextEdit` limits Gridlock to the listed apps. Without the key, Gridlock manages every regular app.
 
 Manual check (2026-10-05, TextEdit only, two 3008×1692 displays): PASS for placement at start, snap-back after a scripted move, `move:right`, `focus:left`, `expand:zoom` on and off, `split:v`, a new window in the focused cell, window close, and app quit. Window close failed at first and was fixed: the window server keeps a closing window for about 260 ms (close animation), so the existence check after a destroy event saw it as alive. The tracker now checks again after 600 ms. In the first run, both TextEdit windows closed with no Gridlock action in the log; Gridlock has no close code path, and three more runs did not repeat it.
 
@@ -376,7 +376,7 @@ M3 slice 2 result (hotkeys, M3 done):
 
 - New module `GridlockHotkeys` (`Sources/Hotkeys`). `parseChord` reads `alt+shift+left` (modifiers `alt`/`option`, `shift`, `ctrl`, `cmd`; ANSI key positions). `parseCommand` (moved from the app) is the one command grammar for hotkeys, the command notification, and overrides. It adds `tab:next`, `tab:prev`, and `tab:1..9`. `defaultKeymap` holds the PLAN.md table except float, workspaces, and reload (M4–M6). `HotkeyCenter` registers the chords with Carbon `RegisterEventHotKey`. That needs no extra permission, and the key does not reach the frontmost app.
 - Core: `Event.jumpToTab(index)` for the focused cell. `Event` is now `Hashable`.
-- App: registers 28 hotkeys at engine start and logs chords that another app holds. Stopgap overrides until M6: `defaults write dev.gridlock.Gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`. `none` removes a binding. An invalid override set falls back to the defaults and is logged.
+- App: registers 28 hotkeys at engine start and logs chords that another app holds. Stopgap overrides until M6: `defaults write com.duckrubberduck.gridlock hotkeys -dict 'alt+tab' none 'ctrl+cmd+z' expand:zoom`. `none` removes a binding. An invalid override set falls back to the defaults and is logged.
 - The default table moved to Magnet's `ctrl+alt` layout (see "Default keybindings").
 - End-to-end: the new hotkeys check posts real key events (separate modifier key-downs, and fn plus numeric-pad flags on arrows, the same as the Space switch shortcut) for focus, move tab, next tab, jump to tab, zoom, and swap, and checks frames and the dump. All 9 checks pass three runs in a row.
 - Visual check (2026-10-05, screenshot): headers show the app icon and title per tab, the active tab highlight, the right-hand controls, the accent border on the focused cell, and a header per new cell after `split:v`. An empty cell shows its name.

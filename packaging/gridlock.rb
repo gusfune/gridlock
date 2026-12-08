@@ -14,12 +14,12 @@ cask "gridlock" do
 
   app "Gridlock.app"
 
-  uninstall quit: "dev.gridlock.Gridlock"
+  uninstall quit: "com.duckrubberduck.gridlock"
 
   zap trash: [
     "~/.config/gridlock",
     "~/Library/Application Support/Gridlock",
     "~/Library/Logs/Gridlock",
-    "~/Library/Preferences/dev.gridlock.Gridlock.plist",
+    "~/Library/Preferences/com.duckrubberduck.gridlock.plist",
   ]
 end

@@ -10,7 +10,7 @@ public final class AppExecutor: Sendable {
 
   /// - Parameter pid: The app process. Used only in the queue label.
   public init(pid: Int32) {
-    queue = DispatchQueue(label: "dev.gridlock.ax.\(pid)", qos: .userInteractive)
+    queue = DispatchQueue(label: "com.duckrubberduck.gridlock.ax.\(pid)", qos: .userInteractive)
   }
 
   /// Runs `work` on the app queue, then `then` on the main thread with the result.

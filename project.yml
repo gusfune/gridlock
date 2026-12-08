@@ -1,7 +1,7 @@
 # XcodeGen spec. Run `make generate` to create Gridlock.xcodeproj (not committed).
 name: Gridlock
 options:
-  bundleIdPrefix: dev.gridlock
+  bundleIdPrefix: com.duckrubberduck
   deploymentTarget:
     macOS: "14.0"
 packages:
@@ -52,7 +52,7 @@ targets:
         SUPublicEDKey: "$(SPARKLE_PUBLIC_KEY)"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.gridlock.Gridlock
+        PRODUCT_BUNDLE_IDENTIFIER: com.duckrubberduck.gridlock
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_VERSION: "6.0"
         MARKETING_VERSION: 1.0.0

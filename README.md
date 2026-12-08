@@ -224,7 +224,7 @@ Never sent:
 
 Turning it off stops new reports at once. Reports made before can still send until Gridlock quits; the next launch deletes them. Builds from source never send reports.
 
-To turn reports off from the command line, quit Gridlock, run `defaults write dev.gridlock.Gridlock telemetryEnabled -bool false`, then open Gridlock.
+To turn reports off from the command line, quit Gridlock, run `defaults write com.duckrubberduck.gridlock telemetryEnabled -bool false`, then open Gridlock.
 
 ## Updates
 
@@ -236,7 +236,7 @@ Official releases update through [Sparkle](https://sparkle-project.org) from the
 - Builds from source never check.
 - Homebrew: the cask is marked `auto_updates`, so `brew upgrade` leaves Gridlock to Sparkle.
 
-To turn checks off from the command line, quit Gridlock, run `defaults write dev.gridlock.Gridlock SUEnableAutomaticChecks -bool false`, then open Gridlock.
+To turn checks off from the command line, quit Gridlock, run `defaults write com.duckrubberduck.gridlock SUEnableAutomaticChecks -bool false`, then open Gridlock.
 
 ## Recovery
 

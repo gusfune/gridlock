@@ -15,11 +15,11 @@ private let sentryDSN =
   "https://04e33104a6949cdf5c58c9e8e43cc177@o4512565796536320.ingest.de.sentry.io/4512565802172496"
 
 private let sentryCacheURL = FileManager.default.homeDirectoryForCurrentUser
-  .appending(path: "Library/Caches/dev.gridlock.Gridlock/sentry")
+  .appending(path: "Library/Caches/com.duckrubberduck.gridlock/sentry")
 
 extension Notification.Name {
   /// Posted after the telemetry setting changes, so every window that shows it can follow.
-  static let telemetryChanged = Notification.Name("dev.gridlock.telemetryChanged")
+  static let telemetryChanged = Notification.Name("com.duckrubberduck.gridlock.telemetryChanged")
 }
 
 /// True only in builds made by `scripts/release.sh`. Their binary UUIDs are the same for every user,

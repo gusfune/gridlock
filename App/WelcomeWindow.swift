@@ -13,7 +13,7 @@ import SwiftUI
 /// before `onFinish`, so Gridlock never moves windows while the user reads the tour.
 @MainActor
 final class WelcomeWindowController {
-  /// UserDefaults key. `defaults delete dev.gridlock.Gridlock hasCompletedOnboarding` shows the
+  /// UserDefaults key. `defaults delete com.duckrubberduck.gridlock hasCompletedOnboarding` shows the
   /// window again on the next launch.
   static let completedKey = "hasCompletedOnboarding"
 

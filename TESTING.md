@@ -82,7 +82,7 @@ echo "$req" | csreq -r- -b /tmp/gl.csreq
 hex=$(xxd -p /tmp/gl.csreq | tr -d '\n')
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 for s in kTCCServiceAccessibility kTCCServiceScreenCapture; do
-  sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,flags) values ('$s','dev.gridlock.Gridlock',0,2,4,1,X'$hex',0)"
+  sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,flags) values ('$s','com.duckrubberduck.gridlock',0,2,4,1,X'$hex',0)"
 done
 sudo killall tccd
 ```
@@ -134,7 +134,7 @@ Make the base image once, by hand. Save it as `gridlock-demo-base`. Each later r
    - Control Center: hide the clock seconds, Wi-Fi, and battery items. Keep the menu bar short.
    - Notifications: Do Not Disturb on for all times.
 4. Copy in `Gridlock.app`. Run the grant script from Phase 0. Start Gridlock and take one screenshot over SSH. Click Allow on both capture prompts.
-5. Enable the control socket: `defaults write dev.gridlock.Gridlock controlSocketEnabled -bool true`. This needs the socket path fix from Phase 0.
+5. Enable the control socket: `defaults write com.duckrubberduck.gridlock controlSocketEnabled -bool true`. This needs the socket path fix from Phase 0.
 6. SSH is already on in the image. Add the host public key to `~/.ssh/authorized_keys`.
 7. Open each demo app once. Close the first-start sheets and "What's new" windows.
 8. Shut down the VM. Do not start the base image again except to update it.

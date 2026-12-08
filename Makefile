@@ -20,7 +20,7 @@ run: build
 # install can be undone. Gridlock quits first, so it gives back the windows it hid.
 install: generate
 	xcodebuild -project Gridlock.xcodeproj -scheme Gridlock -configuration Release -derivedDataPath .build/xcode -quiet build
-	-osascript -e 'tell application id "dev.gridlock.Gridlock" to quit'
+	-osascript -e 'tell application id "com.duckrubberduck.gridlock" to quit'
 	@for i in $$(seq 1 20); do pgrep -x Gridlock >/dev/null || break; sleep 0.5; done
 	@# A bundle swapped under a running Gridlock leaves it unable to observe new apps.
 	@if pgrep -x Gridlock >/dev/null; then echo "Gridlock did not quit; install stopped." >&2; exit 1; fi

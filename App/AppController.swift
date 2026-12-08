@@ -12,13 +12,13 @@ import ServiceManagement
 ///
 /// The config comes from `~/.config/gridlock/gridlock.toml` (`ConfigLoader`), and Gridlock reloads
 /// it on save. `Gridlock --restore` brings back every window that Gridlock hid, then exits.
-/// `defaults write dev.gridlock.Gridlock managedApps -array com.apple.TextEdit` limits management
+/// `defaults write com.duckrubberduck.gridlock managedApps -array com.apple.TextEdit` limits management
 /// to the listed apps for safe manual tests. It wins over `managed-apps` in the config.
 @MainActor
 final class AppController: NSObject {
   /// Name of the distributed notification that sends a command. The object is the command text.
   /// `scripts/probe.swift` sends it, and the integration tests use it.
-  static let commandNotification = Notification.Name("dev.gridlock.command")
+  static let commandNotification = Notification.Name("com.duckrubberduck.gridlock.command")
   /// The longest wait for apps to take back their windows when Gridlock quits.
   private static let quitTimeout = Duration.seconds(3)
   private static let emptyCellDelay = Duration.seconds(8)
