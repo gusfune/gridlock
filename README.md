@@ -169,6 +169,7 @@ printf '{"query":"state"}\n' | nc -U ~/Library/Application\ Support/Gridlock/gri
 - File: `~/.config/gridlock/gridlock.toml`. Reloads on save.
 - Settings > Advanced > "Open config" makes a template.
 - An invalid file keeps the last valid config. The menu shows the error.
+- Sync between Macs: Settings > Advanced > "Sync with iCloud Drive". The copy is in iCloud Drive > Gridlock. When both copies changed, Gridlock asks which one to keep. Layout edits (`state.json`) and settings outside the file stay on each Mac.
 
 ```toml
 gap = 8                                   # points, 0 to 200
