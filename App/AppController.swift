@@ -31,6 +31,7 @@ final class AppController: NSObject {
   private let sentinels = SpaceSentinels()
   private let store = StateStore()
   private let loader = ConfigLoader()
+  private let cloudSync = CloudConfigSync()
   /// The one-line state at the top of the menu.
   private var status = "Accessibility: checking"
   /// A message about the last reload, such as dropped layout edits.
@@ -88,6 +89,8 @@ final class AppController: NSObject {
     let menu = NSMenu()
     menu.delegate = self
     statusItem.menu = menu
+    // First, so the loader reads a local file that already has the iCloud changes.
+    cloudSync.start()
     loader.load()
     setControlSocket(UserDefaults.standard.bool(forKey: Self.controlSocketKey))
     loader.onChange = { [weak self] isChanged in self?.configChanged(isChanged) }
@@ -368,6 +371,8 @@ final class AppController: NSObject {
   /// A layout edit stays while its workspace's TOML layout is unchanged; otherwise the TOML layout
   /// wins and the menu says so. Windows in removed cells move to a cell that remains.
   private func configChanged(_ isChanged: Bool) {
+    // A local edit goes to iCloud. A write by the sync itself changes nothing there.
+    cloudSync.sync()
     // The Hotkeys tab reads `loader.config`, so it follows the file also while nothing is managed.
     refreshSettings()
     if case .invalid(let message) = loader.status {
@@ -1098,7 +1103,8 @@ final class AppController: NSObject {
       showsTabPreviews: Self.showsTabPreviews,
       opensAtLogin: SMAppService.mainApp.status == .enabled,
       isControlSocketOn: socket != nil, socketPath: Self.socketURL.path(percentEncoded: false),
-      isTelemetryOn: isTelemetryEnabled, checksForUpdates: updater?.automaticallyChecks ?? false,
+      isTelemetryOn: isTelemetryEnabled, syncsWithICloud: cloudSync.isEnabled,
+      isICloudAvailable: CloudConfigSync.isAvailable, checksForUpdates: updater?.automaticallyChecks ?? false,
       managedApps: applied.managedApps, ignoredApps: applied.ignoredApps,
       keyOverrides: loader.config.keyOverrides, takenChords: takenChords, keysAlert: keysAlert)
   }
@@ -1175,6 +1181,9 @@ final class AppController: NSObject {
       gridlockLog("hotkeys: recorder \(isOn ? "listens, hotkeys off" : "done")")
     case .dismissKeysAlert:
       keysAlert = nil
+    case .iCloudSync(let isOn):
+      cloudSync.setEnabled(isOn)
+      reloadConfig()
     case .openConfig:
       loader.createTemplateIfMissing()
       NSWorkspace.shared.open(ConfigLoader.url)
@@ -1407,6 +1416,19 @@ extension AppController: NSMenuDelegate {
     }
     if let configNotice {
       menu.addItem(label(configNotice))
+    }
+    switch cloudSync.status {
+    case .off:
+      break
+    case .synced:
+      menu.addItem(withSymbol(label("iCloud: in sync"), "icloud"))
+    case .downloading:
+      menu.addItem(withSymbol(label("iCloud: downloading gridlock.toml"), "icloud.and.arrow.down"))
+    case .unavailable:
+      menu.addItem(withSymbol(label("iCloud: turn on iCloud Drive to sync"), "icloud.slash"))
+    case .failed(let message):
+      menu.addItem(withSymbol(label("iCloud sync failed:"), "exclamationmark.icloud"))
+      menu.addItem(label("  \(message)"))
     }
     menu.addItem(setupItem())
     menu.addItem(.separator())

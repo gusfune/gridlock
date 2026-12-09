@@ -19,6 +19,11 @@ enum KeysEditError: Error, CustomStringConvertible {
   }
 }
 
+/// The modification date of the file at `url`, or `nil` when it does not exist.
+func modificationDate(of url: URL) -> Date? {
+  (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+}
+
 /// Loads `~/.config/gridlock/gridlock.toml` and watches it for changes.
 ///
 /// The loader polls the file once per second and compares its content. A poll costs one `stat` and,
@@ -51,7 +56,7 @@ final class ConfigLoader {
   /// Reads the file once. Call before `watch()`.
   func load() {
     let text = try? String(contentsOf: Self.url, encoding: .utf8)
-    modified = modificationDate()
+    modified = modificationDate(of: Self.url)
     apply(text)
   }
 
@@ -108,7 +113,7 @@ final class ConfigLoader {
   /// written when the file is invalid or changes during the edit.
   func editKeys(_ transform: ([String: String]) throws -> [String: String]) throws {
     createTemplateIfMissing()
-    let date = modificationDate()
+    let date = modificationDate(of: Self.url)
     let text = try String(contentsOf: Self.url, encoding: .utf8)
     let next: String
     do {
@@ -116,7 +121,7 @@ final class ConfigLoader {
     } catch let error as ConfigError {
       throw KeysEditError.invalidConfig(error.message)
     }
-    guard modificationDate() == date else {
+    guard modificationDate(of: Self.url) == date else {
       throw KeysEditError.changedOnDisk
     }
     try next.write(to: Self.url, atomically: true, encoding: .utf8)
@@ -124,7 +129,7 @@ final class ConfigLoader {
   }
 
   private func poll() {
-    let date = modificationDate()
+    let date = modificationDate(of: Self.url)
     guard date != modified else {
       return
     }
@@ -154,10 +159,6 @@ final class ConfigLoader {
       status = .invalid(error.message)
       gridlockLog("config: invalid, keeping the last valid config: \(error.message)")
     }
-  }
-
-  private func modificationDate() -> Date? {
-    (try? FileManager.default.attributesOfItem(atPath: Self.url.path))?[.modificationDate] as? Date
   }
 
   private static let template = """
