@@ -90,7 +90,8 @@ Header, left to right:
 
 - Tabs: click to show, drag to move.
 - Orange alert: window too big. Click to grow the cell.
-- Tabs toggle, split, expand.
+- Tabs toggle, lock, split, expand.
+- Lock: a fixed grid. New windows join a cell as tabs, and empty cells stay. Only you split it. Per workspace. The tabs toggle hides.
 - Remove cell (empty cells only).
 - Header style: background and tint, per cell.
 
@@ -209,7 +210,7 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 
 - Slots: bundle IDs or `@browser`, `@editor`, `@terminal`, `@chat`, `@mail`, `@calendar`, `@notes`.
 - Settings window: Cmd-, in the menu. Settings with a TOML key write to the file.
-- Display menu: "Split ratio" and "Fixed layout" (no auto splits) per visible workspace.
+- Display menu: "Split ratio" and "Fixed grid" (no auto splits) per visible workspace.
 - Layout edits save to `~/Library/Application Support/Gridlock/state.json`, per display setup.
 - A TOML layout change replaces the saved edits of that workspace.
 

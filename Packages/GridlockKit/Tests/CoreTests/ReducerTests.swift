@@ -464,6 +464,19 @@ struct ReducerCellEditTests {
     #expect(unfixed.workspaces[0].layout.cellIDs == ["code", "chat", "chat-2"])
   }
 
+  @Test("a new layout keeps the fixed setting of the workspace", arguments: [true, false])
+  func applyLayoutKeepsFixed(isFixed: Bool) throws {
+    let state = run(
+      try makeState(),
+      [
+        .setFixedLayout(workspace: "dev", isOn: isFixed),
+        .applyLayout(workspace: "dev", layout: try parseLayout("cell:one"), slots: [:], placements: [:]),
+      ]
+    ).0
+    #expect(state.workspaces[0].layout.cellIDs == ["one"])
+    #expect(state.workspaces[0].isFixedLayout == isFixed)
+  }
+
   @Test("a new window takes an empty focused cell, and stacks in a cell with tabs on")
   func newWindowFillsOrStacks() throws {
     let empty = run(try makeState(), [.focus(chat), .windowAppeared(window(1))]).0

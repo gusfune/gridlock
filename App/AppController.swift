@@ -870,7 +870,7 @@ final class AppController: NSObject {
           ratio.indentationLevel = 1
           items.append(ratio)
         }
-        let fixed = withSymbol(item("Fixed layout", #selector(toggleFixedLayout(_:))), "lock.rectangle")
+        let fixed = withSymbol(item("Fixed grid", #selector(toggleFixedLayout(_:))), "lock.rectangle")
         fixed.representedObject = workspace.name
         fixed.state = workspace.isFixedLayout ? .on : .off
         fixed.toolTip = "Keeps the cells of this workspace. New windows join the focused cell as tabs."
@@ -1028,7 +1028,7 @@ final class AppController: NSObject {
     return withSymbol(parent, "rectangle.split.2x1")
   }
 
-  /// "Fixed layout": turns the fixed layout of the workspace in `representedObject` on or off.
+  /// "Fixed grid": turns the fixed grid of the workspace in `representedObject` on or off.
   @objc private func toggleFixedLayout(_ sender: NSMenuItem) {
     guard let workspace = sender.representedObject as? String else {
       return

@@ -402,6 +402,15 @@ struct EngineTests {
     #expect(engine.headers.first { $0.cell == chat }?.slotApps == [])
   }
 
+  @Test("a header shows the fixed setting of its workspace")
+  func fixedHeader() throws {
+    let (engine, _) = try makeEngine()
+    engine.start()
+    #expect(engine.headers.allSatisfy { !$0.isFixedLayout })
+    engine.send(.setFixedLayout(workspace: "dev", isOn: true))
+    #expect(engine.headers.count == 2 && engine.headers.allSatisfy(\.isFixedLayout))
+  }
+
   @Test("applyBlueprint moves windows into the cells of their apps")
   func applyBlueprint() throws {
     let (engine, backend) = try makeEngine()

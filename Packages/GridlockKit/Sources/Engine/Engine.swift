@@ -258,6 +258,7 @@ public final class Engine {
         titleBarButtons: active.flatMap(buttonFrame),
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
+        isFixedLayout: workspace.isFixedLayout,
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
         // A cell with only hidden tabs gets the body too, so Cmd-H does not leave a hole in the grid.
         bodyFrame: active == nil ? visible[ref]?.window : nil,

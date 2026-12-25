@@ -793,12 +793,20 @@ struct HeaderView: View {
           .onHover { actions.hover($0 ? "The window is bigger than its cell. Click to grow the cell." : nil) }
           .accessibilityLabel("Window bigger than cell. Grow the cell to fit.")
         }
+        if !header.isFixedLayout {
+          control(
+            header.hasTabs ? "square.stack.fill" : "square.stack",
+            header.hasTabs
+              ? "Tabs are on: new windows stack in this cell as tabs.\nClick to turn tabs off."
+              : "Tabs are off: a new window splits this cell.\nClick to turn tabs on.",
+            .toggleTabs, header)
+        }
         control(
-          header.hasTabs ? "square.stack.fill" : "square.stack",
-          header.hasTabs
-            ? "Tabs are on: new windows stack in this cell as tabs.\nClick to turn tabs off."
-            : "Tabs are off: a new window splits this cell.\nClick to turn tabs on.",
-          .toggleTabs, header)
+          header.isFixedLayout ? "lock.fill" : "lock.open",
+          header.isFixedLayout
+            ? "Fixed grid is on: new windows never split a cell.\nClick to turn it off."
+            : "Fixed grid is off: a new window can split a cell.\nClick to keep this grid.",
+          .setFixedLayout(workspace: header.cell.workspace, isOn: !header.isFixedLayout), header)
         control("rectangle.split.2x1", "Split horizontal", .split(.horizontal), header)
         control("rectangle.split.1x2", "Split vertical", .split(.vertical), header)
         control("arrow.left.and.right", "Expand horizontal", .expand(.horizontal), header)

@@ -807,7 +807,9 @@ extension State {
     let oldCenters = old.layout.cellIDs.reduce(into: [CellID: CGPoint]()) { centers, id in
       centers[id] = relativeCenter(of: CellRef(workspace: name, cell: id))
     }
-    var fresh = Workspace(name: name, display: old.home, layout: layout, slots: slots)
+    var fresh = Workspace(
+      name: name, display: old.home, layout: layout, slots: slots,
+      isFixedLayout: old.isFixedLayout)
     fresh.display = old.display
     workspaces[index] = fresh
     for id in old.layout.cellIDs {
