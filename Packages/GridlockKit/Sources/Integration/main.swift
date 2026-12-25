@@ -900,6 +900,9 @@ private func run() throws -> Bool {
   writeConfig(baseConfig)
   let defaults = UserDefaults(suiteName: "com.duckrubberduck.gridlock")
   let savedManaged = defaults?.object(forKey: "managedApps")
+  // iCloud sync would send the fixture config to the user's other Macs.
+  let savedSync = defaults?.object(forKey: "iCloudConfigSync")
+  defaults?.set(false, forKey: "iCloudConfigSync")
   // Finder joins only when it has no windows, so the fixture never tiles the user's Finder windows.
   let managed = windows(of: finder).isEmpty ? [textEdit, finder] : [textEdit]
   defaults?.set(managed, forKey: "managedApps")
@@ -913,6 +916,7 @@ private func run() throws -> Bool {
     }
     _ = waitFor(timeout: 5) { running.allSatisfy(\.isTerminated) }
     defaults?.set(savedManaged, forKey: "managedApps")
+    defaults?.set(savedSync, forKey: "iCloudConfigSync")
     restoreFile(configURL, savedConfig)
     restoreFile(stateURL, savedState)
   }

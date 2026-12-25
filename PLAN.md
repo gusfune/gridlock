@@ -539,3 +539,38 @@ Overlay (`App/HeaderOverlay.swift`, plus a new `App/EmptyCellView.swift`):
 
 - A Blueprints pane in Settings that reuses `BlueprintPreview`.
 - A `blueprint:<name>` hotkey command.
+
+## M10: config sync with iCloud Drive (release 1.2.0)
+
+Status: built on 2026-12-08, not released. Request from the user: "create a reader for toml to iCloud, if they diverge, override with one (prompt the user which one to use)".
+
+### Design
+
+- Gridlock still reads only `~/.config/gridlock/gridlock.toml`. `ConfigLoader` does not change.
+- With sync on, `CloudConfigSync` (`App/CloudConfigSync.swift`) mirrors the file to `~/Library/Mobile Documents/com~apple~CloudDocs/Gridlock/gridlock.toml` (iCloud Drive > Gridlock). Gridlock is not sandboxed, so this needs no entitlement and no provisioning profile.
+- Sync runs at launch, at wake, after the loader sees a local change, and when the iCloud folder changes (a `DispatchSource` folder watch, no timer). A run that finds the same modification dates as the last run does nothing. `configSyncAction` (`Sources/Config/ConfigSync.swift`, pure) compares the two copies with the content of the last sync (UserDefaults `iCloudConfigSyncBase`):
+  - The copies match: nothing.
+  - One copy is missing: the other copy fills it.
+  - Only one copy changed since the last sync: it replaces the other.
+  - Both changed, or there is no last sync: an alert asks "Keep iCloud Copy" (default) or "Keep This Mac's Copy". The other copy is replaced.
+- The loader sees a replaced local file on its next one-second poll and reloads.
+- An evicted iCloud file (`.gridlock.toml.icloud`) starts a download and syncs nothing. Without this check, the local copy would replace the iCloud copy.
+- iCloud reads and writes go through `NSFileCoordinator`.
+- The choice is per Mac (UserDefaults `iCloudConfigSync`, off by default) in Settings > Advanced > "Sync with iCloud Drive". Turning sync off forgets the last sync, so turning it on again asks when the copies differ.
+- The menu shows "iCloud: in sync", "downloading", "turn on iCloud Drive", or the sync error.
+- `make integration` turns sync off while it runs, so the fixture config never reaches iCloud.
+- Only `gridlock.toml` syncs. `state.json` and all UserDefaults stay on each Mac.
+
+### Manual checks (two Macs, one Apple Account)
+
+1. Turn sync on, on Mac A. The file appears in iCloud Drive > Gridlock.
+2. Turn sync on, on Mac B with a different local file. The alert asks. Pick "Keep iCloud Copy": Mac B gets Mac A's layouts.
+3. Edit on Mac A. Mac B reloads after the iCloud delay, with no alert.
+4. Take both Macs offline, edit on each, reconnect. The alert shows on the Mac that syncs second.
+5. Run `brctl evict` on the iCloud copy on Mac B and edit on Mac A. The menu shows "downloading", then the new config loads.
+
+### Open points
+
+- Unverified: `startDownloadingUbiquitousItem` with no entitlement. If it fails on a real Mac, run `/usr/bin/brctl download`.
+- Risk: on a new Mac, iCloud can be slow to list the file. If the local file exists and the iCloud file and its placeholder do not exist yet, the local copy goes to iCloud. iCloud then keeps both versions as a conflict.
+- The iCloud Drive path is not public API. It is defined once, in `CloudConfigSync`.

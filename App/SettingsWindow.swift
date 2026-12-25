@@ -23,6 +23,8 @@ struct SettingsValues: Equatable {
   var isControlSocketOn = false
   var socketPath = ""
   var isTelemetryOn = false
+  var syncsWithICloud = false
+  var isICloudAvailable = false
   var checksForUpdates = false
   /// The `managed-apps` list. When it is set, Gridlock manages only these apps.
   var managedApps: [String]?
@@ -72,6 +74,8 @@ enum SettingsCommand {
   /// a registered chord before the recorder sees it.
   case recordsKeys(Bool)
   case dismissKeysAlert
+  /// Syncs `gridlock.toml` with iCloud Drive, or stops.
+  case iCloudSync(Bool)
   case openConfig
   case reloadConfig
   case openLog
@@ -436,6 +440,14 @@ private struct AdvancedTab: View {
         }
       }
       Section("Config file") {
+        Toggle(isOn: binding(model, \.syncsWithICloud, SettingsCommand.iCloudSync)) {
+          Text("Sync with iCloud Drive")
+          Text(
+            model.values.isICloudAvailable || model.values.syncsWithICloud
+              ? "Keeps gridlock.toml the same on your Macs. When both copies change, Gridlock asks which to keep."
+              : "Turn on iCloud Drive in System Settings to sync gridlock.toml.")
+        }
+        .disabled(!model.values.isICloudAvailable && !model.values.syncsWithICloud)
         HStack {
           Button("Open config") { model.perform(.openConfig) }
           Button("Reload config") { model.perform(.reloadConfig) }
