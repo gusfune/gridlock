@@ -318,6 +318,13 @@ struct ReducerTests {
     #expect(reduce(start, .assign(9, to: chat)).1.isEmpty)
   }
 
+  @Test("assign moves a window out of a hidden workspace")
+  func assignFromHidden() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1, app: "com.apple.mail"))]).0
+    #expect(start.cell(of: 1)?.workspace == "mail" && !start.isActive("mail"))
+    #expect(reduce(start, .assign(1, to: chat)).0.cell(of: 1) == chat)
+  }
+
   @Test("assign collapses an expanded cell first")
   func assignCollapses() throws {
     let start = run(
@@ -462,6 +469,35 @@ struct ReducerCellEditTests {
 
     let unfixed = run(start, [.setFixedLayout(workspace: "dev", isOn: false), .windowAppeared(window(2))]).0
     #expect(unfixed.workspaces[0].layout.cellIDs == ["code", "chat", "chat-2"])
+  }
+
+  @Test("a rule cell ranks above a blueprint slot, and a scope limits both")
+  func homeCell() throws {
+    let state = run(
+      try makeState(),
+      [
+        .applyLayout(
+          workspace: "dev", layout: try parseLayout("h(cell:code, cell:chat)"),
+          slots: ["code": ["com.tinyspeck.slackmacgap", "dev.zed.Zed"]], placements: [:])
+      ]
+    ).0
+    #expect(state.homeCell(for: window(1, app: "com.tinyspeck.slackmacgap"), scope: nil) == chat)
+    #expect(state.homeCell(for: window(1), scope: nil) == code)
+    #expect(state.homeCell(for: window(1), scope: "mail") == nil)
+    #expect(state.homeCell(for: window(1, app: "com.apple.systempreferences"), scope: nil) == nil)
+  }
+
+  @Test("a new layout keeps the fixed setting of the workspace", arguments: [true, false])
+  func applyLayoutKeepsFixed(isFixed: Bool) throws {
+    let state = run(
+      try makeState(),
+      [
+        .setFixedLayout(workspace: "dev", isOn: isFixed),
+        .applyLayout(workspace: "dev", layout: try parseLayout("cell:one"), slots: [:], placements: [:]),
+      ]
+    ).0
+    #expect(state.workspaces[0].layout.cellIDs == ["one"])
+    #expect(state.workspaces[0].isFixedLayout == isFixed)
   }
 
   @Test("a new window takes an empty focused cell, and stacks in a cell with tabs on")

@@ -170,6 +170,7 @@ final class ConfigLoader {
     rounded-corners = true                    # false: square headers and tabs
     corner-fill = false                       # true: fill window corners with their colour (Screen Recording)
     split-browser-tabs = true                 # false: a split moves the whole browser window
+    snap-to-cursor = false                    # true: a new window opens in the cell under the mouse
     # Layout DSL: h(...) splits left to right, v(...) top to bottom. Ratios are optional.
     layout = "\(defaultLayoutSource)"
     workspaces-per-display = 3

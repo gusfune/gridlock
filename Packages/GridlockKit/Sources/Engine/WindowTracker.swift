@@ -26,6 +26,12 @@ public final class WindowTracker: NSObject {
   private let isManagedApp: (String) -> Bool
   private var observers: [Int32: AppObserver] = [:]
   private var mouseUpMonitor: Any?
+  /// The highest window ID when the tracker started. See `isNewWindow`.
+  private var startHorizon: WindowID = 0
+  /// Running apps that Gridlock does not manage.
+  private var unmanaged: Set<Int32> = []
+  /// The highest window ID when an app left `unmanaged`.
+  private var horizons: [Int32: WindowID] = [:]
 
   /// - Parameter isManagedApp: Takes a bundle ID. Apps for which it returns `false` are not observed.
   public init(
@@ -40,6 +46,7 @@ public final class WindowTracker: NSObject {
 
   /// Starts observing. Call after the Accessibility grant exists.
   public func start() {
+    startHorizon = highestWindowID()
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(
       self, selector: #selector(appLaunched(_:)), name: NSWorkspace.didLaunchApplicationNotification,
@@ -86,7 +93,11 @@ public final class WindowTracker: NSObject {
       return
     }
     guard isManagedApp(bundleID) else {
+      unmanaged.insert(pid)
       return
+    }
+    if unmanaged.remove(pid) != nil {
+      horizons[pid] = highestWindowID()
     }
     let observer = AppObserver(pid: pid) { [weak self] event, element in
       self?.handle(event, element: element, pid: pid, bundleID: bundleID)
@@ -143,6 +154,7 @@ public final class WindowTracker: NSObject {
   public func release(_ app: NSRunningApplication) {
     let pid = app.processIdentifier
     observers.removeValue(forKey: pid)?.stop()
+    unmanaged.insert(pid)
     engine.release(pid: pid)
   }
 
@@ -187,6 +199,8 @@ public final class WindowTracker: NSObject {
     }
     let pid = app.processIdentifier
     observers.removeValue(forKey: pid)?.stop()
+    unmanaged.remove(pid)
+    horizons[pid] = nil
     engine.appTerminated(pid: pid)
     backend.removeApp(pid: pid)
   }
@@ -197,10 +211,12 @@ public final class WindowTracker: NSObject {
     switch event {
     case .windowCreated:
       observers[pid]?.watchWindow(element)
+      let cursor = cursorLocation()
       read(element, pid: pid) { [weak self] read in
         guard let self else {
           return
         }
+        self.engine.windowOpened(read.id, at: cursor)
         Task { @MainActor in
           try? await Task.sleep(for: Self.settleDelay)
           guard !self.isFloatingLevel(read, bundleID: bundleID) else {
@@ -291,11 +307,19 @@ public final class WindowTracker: NSObject {
 
   private func snapshot(_ read: WindowRead, pid: Int32, bundleID: String) -> WindowSnapshot {
     backend.register(read.element, id: read.id, pid: pid)
+    if isNewWindow(read.id, horizon: horizons[pid] ?? startHorizon) {
+      engine.windowOpened(read.id, at: cursorLocation())
+    }
     let info = WindowInfo(
       id: read.id, bundleID: bundleID, title: read.title, role: read.role, subrole: read.subrole,
       hasZoomButton: read.hasZoomButton)
     return WindowSnapshot(info: info, pid: pid, report: read.report, isOnscreen: backend.isOnscreen(read.id))
   }
+}
+
+/// `true` for a window created after `horizon` was read: the window server gives rising IDs.
+public func isNewWindow(_ id: WindowID, horizon: WindowID) -> Bool {
+  id > horizon
 }
 
 /// The attributes of one window, read in one pass on the app executor.

@@ -26,6 +26,7 @@ Tiling window manager for macOS 14+.
 ## How it works
 
 - New window, no rule: goes to the focused cell if it is empty or has tabs. Otherwise the cell splits.
+- Snap mode: a new window joins the cell under the mouse, with no split. Rules and blueprint slots come first. Off by default, `snap-to-cursor`.
 - Rule, restore, or drag: stacks as a tab.
 - Every 10 s: puts back moved windows. An app that wins 3 times keeps its spot for 1 min.
 - Browser split: moves only the active tab (Chrome, Brave, Safari, English menus). Off with `split-browser-tabs = false`.
@@ -90,7 +91,8 @@ Header, left to right:
 
 - Tabs: click to show, drag to move.
 - Orange alert: window too big. Click to grow the cell.
-- Tabs toggle, split, expand.
+- Tabs toggle, lock, split, expand.
+- Lock: a fixed grid. New windows join a cell as tabs, and empty cells stay. Only you split it. Per workspace. The tabs toggle hides.
 - Remove cell (empty cells only).
 - Header style: background and tint, per cell.
 
@@ -101,13 +103,14 @@ Mouse:
 - Drag a header onto a cell: swap cells.
 - Drag a title bar onto a cell: move the window.
 - Click an empty cell: the next window goes there.
+- "Recently seen here": an empty cell of a fixed grid shows the apps of that cell, then of that workspace. Apps you open most come first, then apps whose windows were there last. A click moves the app's front window there, or opens the app there. A window on another Space does not move: macOS shows its Space instead.
 
 Menu:
 
 - "Apply blueprint…": Focus, Code, Comms, Columns, Quarters, Wide.
 - "Re-place all windows": fix lost windows. Runs by itself after display changes.
 - "Manage <app>": toggle the frontmost app. All regular apps are managed by default.
-- Tiles: Focus Border, Tab Previews, Fade Tints, Random Tints, Rounded Corners, Fill Corners, Browser Tabs, Control Socket.
+- Tiles: Focus Border, Tab Previews, Fade Tints, Random Tints, Rounded Corners, Fill Corners, Browser Tabs, Snap Mode, Control Socket.
 
 <img src="docs/media/blueprints.png" alt="Apply blueprint window with the Code blueprint selected" width="480">
 
@@ -177,6 +180,7 @@ header-height = 24
 rounded-corners = true
 corner-fill = false                       # needs Screen Recording
 split-browser-tabs = true
+snap-to-cursor = false                    # true: a new window opens in the cell under the mouse
 layout = "h(0.6, cell:main, cell:side)"   # h splits left to right, v top to bottom
 workspaces-per-display = 3   # parked mode, or with no Space counts
 workspaces = "spaces"         # or "parked"
@@ -209,7 +213,7 @@ slots = ["notes = @notes", "web = @browser, com.apple.Preview"]
 
 - Slots: bundle IDs or `@browser`, `@editor`, `@terminal`, `@chat`, `@mail`, `@calendar`, `@notes`.
 - Settings window: Cmd-, in the menu. Settings with a TOML key write to the file.
-- Display menu: "Split ratio" and "Fixed layout" (no auto splits) per visible workspace.
+- Display menu: "Split ratio" and "Fixed grid" (no auto splits) per visible workspace.
 - Layout edits save to `~/Library/Application Support/Gridlock/state.json`, per display setup.
 - A TOML layout change replaces the saved edits of that workspace.
 

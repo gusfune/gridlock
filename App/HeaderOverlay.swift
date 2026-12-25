@@ -122,6 +122,8 @@ final class HeaderOverlay {
   /// Shows a picture of the window in the tooltip of a background tab.
   var showsTabPreviews = true
 
+  /// The "Recently seen here" apps of an empty cell, in order.
+  var recentlySeen: (CellRef) -> [String] = { _ in [] }
   /// Draws an accent outline around the focused cell: its header and its window or empty body.
   var showsFocusBorder = false {
     didSet {
@@ -342,14 +344,18 @@ final class HeaderOverlay {
       }
     }
     host.rootView = EmptyCellView(
-      name: header.name, slotApps: header.slotApps, hiddenApps: hiddenApps, isRounded: isRounded,
+      name: header.name, slotApps: header.slotApps,
+      recentApps: header.isFixedLayout && header.tabs.isEmpty ? recentlySeen(cell) : [],
+      hiddenApps: hiddenApps, isRounded: isRounded,
       onFocus: { [weak self] in
         self?.engine?.send(hiddenApps.isEmpty ? .focus(cell) : .selectTab(cell, index: index))
       },
-      onLaunch: { [weak self] url in
-        self?.engine?.send(.focus(cell))
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-      })
+      onLaunch: { [weak self] bundleID, url in
+        if self?.engine?.openHere(bundleID: bundleID, cell: cell) == true {
+          NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+      },
+      onHover: { [weak self] in self?.showTooltip($0) })
     placeholder.setFrame(appKitFrame(frame), display: true)
     placeholder.orderFront(nil)
   }
@@ -475,7 +481,9 @@ final class HeaderOverlay {
     placeholder.level = Self.placeholderLevel
     placeholder.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenNone]
     placeholder.contentView = EmptyCellHostingView(
-      rootView: EmptyCellView(name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _ in }))
+      rootView: EmptyCellView(
+        name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _, _ in },
+        onHover: { _ in }))
     return PanelSet(panel: panel, host: host, block: block, fill: fill, placeholder: placeholder)
   }
 
@@ -793,12 +801,20 @@ struct HeaderView: View {
           .onHover { actions.hover($0 ? "The window is bigger than its cell. Click to grow the cell." : nil) }
           .accessibilityLabel("Window bigger than cell. Grow the cell to fit.")
         }
+        if !header.isFixedLayout {
+          control(
+            header.hasTabs ? "square.stack.fill" : "square.stack",
+            header.hasTabs
+              ? "Tabs are on: new windows stack in this cell as tabs.\nClick to turn tabs off."
+              : "Tabs are off: a new window splits this cell.\nClick to turn tabs on.",
+            .toggleTabs, header)
+        }
         control(
-          header.hasTabs ? "square.stack.fill" : "square.stack",
-          header.hasTabs
-            ? "Tabs are on: new windows stack in this cell as tabs.\nClick to turn tabs off."
-            : "Tabs are off: a new window splits this cell.\nClick to turn tabs on.",
-          .toggleTabs, header)
+          header.isFixedLayout ? "lock.fill" : "lock.open",
+          header.isFixedLayout
+            ? "Fixed grid is on: new windows never split a cell.\nClick to turn it off."
+            : "Fixed grid is off: a new window can split a cell.\nClick to keep this grid.",
+          .setFixedLayout(workspace: header.cell.workspace, isOn: !header.isFixedLayout), header)
         control("rectangle.split.2x1", "Split horizontal", .split(.horizontal), header)
         control("rectangle.split.1x2", "Split vertical", .split(.vertical), header)
         control("arrow.left.and.right", "Expand horizontal", .expand(.horizontal), header)

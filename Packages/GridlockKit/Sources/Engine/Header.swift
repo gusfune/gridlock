@@ -31,6 +31,8 @@ public struct Header: Sendable, Equatable {
   public let windowFrame: CGRect?
   /// `true` when the cell takes new windows as tabs.
   public let hasTabs: Bool
+  /// `true` when the workspace of the cell keeps its grid: a new window never splits a cell.
+  public let isFixedLayout: Bool
   /// `true` for an empty cell that is not the last cell of its workspace.
   public let isRemovable: Bool
   /// The window area below the header in AX space, only for a cell with no visible window: an

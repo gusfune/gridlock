@@ -46,6 +46,39 @@ public struct RestoreHint: Codable, Sendable, Equatable {
   }
 }
 
+/// How many windows each app opened in one workspace, by bundle ID.
+public struct AppUse: Codable, Sendable, Equatable {
+  public var workspace: [String: Int] = [:]
+  public var cells: [CellID: [String: Int]] = [:]
+
+  public init(workspace: [String: Int] = [:], cells: [CellID: [String: Int]] = [:]) {
+    self.workspace = workspace
+    self.cells = cells
+  }
+
+  /// Adds one use, and drops the counts of cells that are not in `cellIDs`.
+  public mutating func record(_ bundleID: String, in cell: CellID, cellIDs: [CellID]) {
+    workspace[bundleID, default: 0] += 1
+    cells[cell, default: [:]][bundleID, default: 0] += 1
+    cells = cells.filter { cellIDs.contains($0.key) }
+  }
+}
+
+/// The apps of an empty cell's "Recently seen here" row, each once: the apps of `cell`, then the apps
+/// of its workspace. In both parts the opened apps come first, by count, then the apps of `hints`.
+public func recentlySeen(
+  in cell: CellRef, use: AppUse, hints: [RestoreHint], excluding: Set<String>
+) -> [String] {
+  let ranked = { (counts: [String: Int]) in
+    counts.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key)
+  }
+  let apps =
+    ranked(use.cells[cell.cell] ?? [:]) + hints.filter { $0.cell == cell }.map(\.bundleID)
+    + ranked(use.workspace) + hints.filter { $0.cell.workspace == cell.workspace }.map(\.bundleID)
+  var seen = excluding
+  return apps.filter { seen.insert($0).inserted }
+}
+
 /// What Gridlock saves for one display setup (`setupKey`): layout edits, window cells, and the
 /// visible workspaces. Workspace names in a setup always map to the same displays.
 public struct SetupState: Codable, Sendable, Equatable {
@@ -56,19 +89,22 @@ public struct SetupState: Codable, Sendable, Equatable {
   public var activeWorkspaces: [String] = []
   /// Layout edits of workspaces that the Free edition does not plan. A Pro plan takes them back.
   public var gatedLayoutOverrides: [String: StoredLayout] = [:]
+  /// The "Recently seen here" counts by workspace name.
+  public var appUse: [String: AppUse] = [:]
 
   public init(
     layoutOverrides: [String: StoredLayout] = [:], hints: [RestoreHint] = [], activeWorkspaces: [String] = [],
-    gatedLayoutOverrides: [String: StoredLayout] = [:]
+    gatedLayoutOverrides: [String: StoredLayout] = [:], appUse: [String: AppUse] = [:]
   ) {
     self.layoutOverrides = layoutOverrides
     self.hints = hints
     self.activeWorkspaces = activeWorkspaces
     self.gatedLayoutOverrides = gatedLayoutOverrides
+    self.appUse = appUse
   }
 
   private enum CodingKeys: String, CodingKey {
-    case layoutOverrides, hints, activeWorkspaces, gatedLayoutOverrides
+    case layoutOverrides, hints, activeWorkspaces, gatedLayoutOverrides, appUse
   }
 
   /// Missing keys decode with their defaults, so a file from an older build stays readable.
@@ -80,7 +116,8 @@ public struct SetupState: Codable, Sendable, Equatable {
       hints: try container.decodeIfPresent([RestoreHint].self, forKey: .hints) ?? [],
       activeWorkspaces: try container.decodeIfPresent([String].self, forKey: .activeWorkspaces) ?? [],
       gatedLayoutOverrides: try container.decodeIfPresent(
-        [String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:])
+        [String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:],
+      appUse: try container.decodeIfPresent([String: AppUse].self, forKey: .appUse) ?? [:])
   }
 }
 

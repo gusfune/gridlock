@@ -48,6 +48,13 @@ public final class Engine {
   public private(set) var isManaging = true
   /// `true` makes a split of a browser window with more than one tab move only the active tab.
   public var splitsBrowserTabs = true
+  /// `true` puts an opened window in the cell nearest to the cursor, unless its app has a home cell.
+  public var snapsToCursor = false
+  /// Called with the bundle ID and the cell when an opened window gets its first cell, and when
+  /// `openHere` moves a window.
+  public var onWindowOpened: ((String, CellRef) -> Void)?
+  /// How long a window counts as opened after it is first seen, and how long `openHere` waits.
+  var openingLifetime = Duration.seconds(30)
   /// How long a moved tab's new window has to appear before the split gives up on it.
   var tabWindowTimeout = Duration.seconds(2)
   private let backend: WindowBackend
@@ -96,6 +103,11 @@ public final class Engine {
   /// The browser tab split in progress, if any. Only one runs at a time.
   private var tabSplit: TabSplit?
   private var nextTabSplitID = 0
+  /// Windows that the user or an app opened. An entry stays after its placement with an old deadline,
+  /// so the same window never counts as opened again.
+  private var openings: [WindowID: Opening] = [:]
+  /// The app that `openHere` waits for. A new click replaces it.
+  private var pendingLaunch: PendingLaunch?
 
   /// Spaces mode when set: macOS Spaces show and hide workspaces. `nil` is parked mode. Set it before
   /// `start`.
@@ -151,6 +163,11 @@ public final class Engine {
 
   /// Applies a Core event, such as a command, and writes the resulting effects.
   public func send(_ event: Event) {
+    send(event, arrival: nil)
+  }
+
+  /// `arrival` is a new window that `event` places on another display than the one it is on.
+  private func send(_ event: Event, arrival: Arrival?) {
     guard isManaging else {
       return
     }
@@ -183,18 +200,18 @@ public final class Engine {
         break
       }
     }
-    dispatch(event)
+    dispatch(event, arrival: arrival)
     if spaceDriver != nil, event.remapsWorkspaces {
       // A reload or a display change picks visible workspaces itself. macOS decides them here.
       spacesChanged()
     }
   }
 
-  private func dispatch(_ event: Event) {
+  private func dispatch(_ event: Event, arrival: Arrival? = nil) {
     let previous = state
     let (next, effects) = reduce(state, event)
     state = next
-    let isTransfer = event.isCommand && beginTransfer(from: previous)
+    let isTransfer = (event.isCommand || arrival != nil) && beginTransfer(from: previous, arrival: arrival)
     if isTransfer {
       transaction?.raises = effects.compactMap { effect in
         if case .raise(let id) = effect {
@@ -202,6 +219,7 @@ public final class Engine {
         }
         return nil
       }
+      transaction?.focus = arrival?.window
       apply(effects.filter { !$0.isRaise })
     } else {
       apply(effects)
@@ -258,6 +276,7 @@ public final class Engine {
         titleBarButtons: active.flatMap(buttonFrame),
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
+        isFixedLayout: workspace.isFixedLayout,
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
         // A cell with only hidden tabs gets the body too, so Cmd-H does not leave a hole in the grid.
         bodyFrame: active == nil ? visible[ref]?.window : nil,
@@ -399,6 +418,76 @@ public final class Engine {
 
   // MARK: OS events
 
+  /// Marks `id` as opened now, with the cursor in AX coordinates. Call it before the window is
+  /// placed. A later call for the same window changes nothing.
+  public func windowOpened(_ id: WindowID, at cursor: CGPoint) {
+    if openings[id] == nil {
+      openings[id] = Opening(cursor: cursor, start: .now, deadline: .now + openingLifetime)
+    }
+  }
+
+  /// The opening of `id` while the window waits for its first placement.
+  private func opening(of id: WindowID) -> Opening? {
+    openings[id].flatMap { $0.deadline > .now ? $0 : nil }
+  }
+
+  /// Puts the app in `cell`: moves its frontmost window there, or gives the cell to the next window
+  /// that the app opens. Returns `true` when the caller must open the app.
+  ///
+  /// Spaces mode moves only windows in shown workspaces. macOS lets no app pull a window off a
+  /// hidden Space.
+  public func openHere(bundleID: String, cell: CellRef) -> Bool {
+    let candidates = owners.keys.filter { id in
+      guard infos[id]?.bundleID == bundleID, let source = state.cell(of: id) else {
+        return false
+      }
+      return spaceDriver == nil
+        || state.isActive(source.workspace) && !isSuspended(workspace: source.workspace)
+    }
+    guard let window = backend.windowOrder().first(where: candidates.contains) ?? candidates.max() else {
+      send(.focus(cell))
+      pendingLaunch = PendingLaunch(
+        bundleID: bundleID, cell: cell, start: .now, deadline: .now + openingLifetime)
+      return true
+    }
+    send(.assign(window, to: cell))
+    if state.cell(of: window) == cell {
+      onWindowOpened?(bundleID, cell)
+    }
+    return false
+  }
+
+  /// The cell that `openHere` keeps for `bundleID`. Drops the entry when it is too old or its cell
+  /// does not show any more.
+  private func pendingCell(for bundleID: String) -> CellRef? {
+    guard let pending = pendingLaunch, pending.bundleID == bundleID else {
+      return nil
+    }
+    guard pending.deadline > .now, state.contents(of: pending.cell) != nil,
+      state.isActive(pending.cell.workspace), !isSuspended(workspace: pending.cell.workspace)
+    else {
+      pendingLaunch = nil
+      return nil
+    }
+    return pending.cell
+  }
+
+  /// Snap mode: the visible cell nearest to `cursor`, for a window with no home cell and no `float`
+  /// or `scratchpad` rule. `nil` when that cell is on a paused display.
+  private func snapCell(for info: WindowInfo, scope: String?, cursor: CGPoint) -> CellRef? {
+    guard snapsToCursor, state.homeCell(for: info, scope: scope) == nil else {
+      return nil
+    }
+    let rule = matchRule(state.rules, bundleID: info.bundleID, title: info.title)
+    guard rule != .float, rule != .scratchpad else {
+      return nil
+    }
+    let nearest = visibleCells(of: state).min {
+      ($0.value.cell.distance(to: cursor), $0.key) < ($1.value.cell.distance(to: cursor), $1.key)
+    }
+    return nearest.flatMap { isSuspended(workspace: $0.key.workspace) ? nil : $0.key }
+  }
+
   /// Places a newly seen window. Known windows are ignored, so rules apply only once.
   ///
   /// - Parameter isNearPosition: Without a restore hint, place the window in the cell closest to
@@ -442,6 +531,7 @@ public final class Engine {
       owners[id] = snapshot.pid
       infos[id] = snapshot.info
       observedSpaces[id] = space
+      openings[id]?.deadline = .now
       send(.windowReplaced(old: old, new: id))
       readTitleBarButtons(of: id)
       return
@@ -451,12 +541,38 @@ public final class Engine {
     let order = owners.filter { $0.value == snapshot.pid && $0.key < id }.count
     infos[id] = snapshot.info
     owners[id] = snapshot.pid
+    let opening = opening(of: id)
+    openings[id]?.deadline = .now
+    var target = target
+    var arrival: Arrival?
+    if target == nil, let opening,
+      let cell = pendingCell(for: snapshot.info.bundleID)
+        ?? snapCell(for: snapshot.info, scope: scope, cursor: opening.cursor)
+    {
+      target = RestoreTarget(cell: cell)
+      if let source = scope, source != cell.workspace {
+        if transaction == nil {
+          arrival = state.workspaces.first { $0.name == source }.map { (id, $0.display) }
+          scope = cell.workspace
+        } else {
+          log("engine: a Space move is running; window \(id) stays on its display")
+          target = state.positionTarget(of: snapshot.report.frame)
+        }
+      }
+    }
+    // An activation rescan can find an opened window first. Its position must not outrank the rules.
     let hint =
       target
       ?? restoreHint?(snapshot, order)
-      ?? (isNearPosition ? state.positionTarget(of: snapshot.report.frame) : nil)
+      ?? (isNearPosition && opening == nil ? state.positionTarget(of: snapshot.report.frame) : nil)
     observedSpaces[id] = space
-    send(.windowAppeared(snapshot.info, restoreHint: hint, workspace: scope))
+    send(.windowAppeared(snapshot.info, restoreHint: hint, workspace: scope), arrival: arrival)
+    if opening != nil, let cell = state.cell(of: id) {
+      if pendingLaunch?.bundleID == snapshot.info.bundleID {
+        pendingLaunch = nil
+      }
+      onWindowOpened?(snapshot.info.bundleID, cell)
+    }
     if state.scratchpad.contains(id) {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in the scratchpad")
     } else if state.cell(of: id) == nil {
@@ -484,6 +600,12 @@ public final class Engine {
   public func windowFocused(_ snapshot: WindowSnapshot) {
     let id = snapshot.info.id
     windowAppeared(snapshot)
+    // The app showed a window from before the click, so it opens no new one.
+    if let pending = pendingLaunch, pending.bundleID == snapshot.info.bundleID,
+      openings[id].map({ $0.start < pending.start }) ?? true
+    {
+      pendingLaunch = nil
+    }
     guard owners[id] != nil else {
       return
     }
@@ -515,6 +637,7 @@ public final class Engine {
         tabSplit?.deferred[id] = nil
       }
     }
+    openings = openings.filter { backend.exists($0.key) }
     let shownSpaces = spaceDriver.map { Set($0.layout().displays.values.map(\.current)) }
     for (id, owner) in owners where owner == pid {
       if !backend.exists(id) {
@@ -543,6 +666,7 @@ public final class Engine {
   /// Removes a window that no longer exists. `reason` goes to the log.
   public func windowGone(_ id: WindowID, reason: String) {
     tabSplit?.deferred[id] = nil
+    openings[id] = nil
     guard let info = infos[id] else {
       return
     }
@@ -574,6 +698,7 @@ public final class Engine {
     for (id, owner) in owners where owner == pid {
       windowGone(id, reason: "app quit")
     }
+    openings = openings.filter { backend.exists($0.key) }
   }
 
   /// Handles a move or resize event with the frame read after the event.
@@ -1332,7 +1457,7 @@ public final class Engine {
   /// A frame write onto a display puts the window on the Space that display shows.
   ///
   /// - Returns: `true` when a transaction started, so the caller holds the raises and the focus.
-  private func beginTransfer(from previous: State) -> Bool {
+  private func beginTransfer(from previous: State, arrival: Arrival?) -> Bool {
     guard spaceDriver != nil, transaction == nil else {
       return false
     }
@@ -1341,7 +1466,8 @@ public final class Engine {
     }
     let frames = visibleFrames(of: state)
     let participants: [WindowID: SpaceTransaction.Participant] = owners.keys.reduce(into: [:]) { result, id in
-      guard let from = display(of: id, in: previous), let to = display(of: id, in: state), from != to,
+      let source = arrival?.window == id ? arrival?.from : display(of: id, in: previous)
+      guard let from = source, let to = display(of: id, in: state), from != to,
         let frame = frames[id]
       else {
         return
@@ -1473,6 +1599,24 @@ private struct Placement {
   }
 }
 
+/// A window that was opened: the cursor then, and when that position stops to count.
+private struct Opening {
+  let cursor: CGPoint
+  let start: ContinuousClock.Instant
+  var deadline: ContinuousClock.Instant
+}
+
+/// The cell that the next window of an app gets (`Engine.openHere`).
+private struct PendingLaunch {
+  let bundleID: String
+  let cell: CellRef
+  let start: ContinuousClock.Instant
+  let deadline: ContinuousClock.Instant
+}
+
+/// A new window that goes to another display than `from`, the one it opened on.
+private typealias Arrival = (window: WindowID, from: DisplayID)
+
 /// A browser tab split in progress (`Engine.splitTab`).
 private struct TabSplit {
   let id: Int
@@ -1494,6 +1638,13 @@ private struct DeferredWindow {
 public enum DragItem: Sendable, Equatable {
   case window(WindowID)
   case cell(CellRef)
+}
+
+extension CGRect {
+  /// The distance from `point` to this rectangle, 0 inside it.
+  fileprivate func distance(to point: CGPoint) -> CGFloat {
+    hypot(max(minX - point.x, 0, point.x - maxX), max(minY - point.y, 0, point.y - maxY))
+  }
 }
 
 extension CGSize {
