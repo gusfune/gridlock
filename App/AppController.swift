@@ -260,6 +260,18 @@ final class AppController: NSObject {
     }
     engine.setLicensedDisplays(licensedDisplays(displays)) {}
     engine.restoreHint = { [store] in store.takeHint(for: $0, order: $1) }
+    engine.onWindowOpened = { [store, weak engine] bundleID, cell in
+      let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
+      store.recordUse(bundleID: bundleID, cell: cell, cellIDs: workspace?.layout.cellIDs ?? [])
+    }
+    overlay.recentlySeen = { [weak self, weak engine] cell in
+      guard let self else {
+        return []
+      }
+      let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
+      return self.store.recentApps(in: cell, excluding: Set(workspace?.slots[cell.cell] ?? []))
+        .filter(self.isManaged)
+    }
     engine.spaceDriver = spaceControl
     logSpaceScopedRules(config)
     // AX lists only the windows of the shown Spaces, so a Space's windows join on its first visit.

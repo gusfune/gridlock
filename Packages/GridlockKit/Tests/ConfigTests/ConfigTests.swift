@@ -382,8 +382,35 @@ struct RestoreHintTests {
     var full = StateFile(session: 1)
     full.setups["A+B"] = SetupState(
       layoutOverrides: ["1": StoredLayout(base: "a", layout: "b")], hints: [hint(1, title: "A", order: 0)],
-      activeWorkspaces: ["2", "1"])
+      activeWorkspaces: ["2", "1"],
+      appUse: ["1": AppUse(workspace: ["a": 2], cells: ["code": ["a": 1]])])
     #expect(try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(full)) == full)
+  }
+
+  @Test("Recently seen here lists the cell, then the workspace: counts first, then saved windows")
+  func recentAppsOrder() {
+    let code = CellRef(workspace: "dev", cell: "code")
+    let use = AppUse(
+      workspace: ["a": 1, "b": 5, "c": 5, "d": 9, "e": 3],
+      cells: ["code": ["a": 1, "e": 3], "chat": ["d": 9]])
+    let seen = { (app: String, cell: CellRef) in
+      RestoreHint(window: 1, pid: 1, processStart: 0, bundleID: app, title: "", order: 0, cell: cell)
+    }
+    let hints = [
+      seen("x", CellRef(workspace: "dev", cell: "old")), seen("e", code), seen("y", code),
+      seen("z", CellRef(workspace: "mail", cell: "code")),
+    ]
+    #expect(
+      recentlySeen(in: code, use: use, hints: hints, excluding: []) == ["e", "a", "y", "d", "b", "c", "x"])
+    #expect(recentlySeen(in: code, use: use, hints: [], excluding: ["e", "d"]) == ["a", "b", "c"])
+    #expect(recentlySeen(in: code, use: AppUse(), hints: hints, excluding: ["y"]) == ["e", "x"])
+  }
+
+  @Test("a recorded use counts for the cell and the workspace, and drops cells that are gone")
+  func recordUse() {
+    var use = AppUse(workspace: ["a": 1], cells: ["old": ["a": 1]])
+    use.record("a", in: "code", cellIDs: ["code", "chat"])
+    #expect(use == AppUse(workspace: ["a": 2], cells: ["code": ["a": 1]]))
   }
 
   @Test("a file from before per-setup state gives its layouts to the first setup asked for")

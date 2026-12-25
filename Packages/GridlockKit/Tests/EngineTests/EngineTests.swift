@@ -87,6 +87,12 @@ private final class FakeBackend: WindowBackend {
     !offscreen.contains(window)
   }
 
+  var frontToBack: [WindowID] = []
+
+  func windowOrder() -> [WindowID] {
+    frontToBack
+  }
+
   func readTitleBarButtons(of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)
   {
     pending.append { [self] in
@@ -1342,5 +1348,127 @@ struct SnapTests {
     engine.windowOpened(2, at: rightCursor)
     engine.windowAppeared(snapshot(2))
     #expect(engine.state.cell(of: 2)?.workspace == "dev")
+  }
+}
+
+@MainActor
+@Suite("Engine: Recently seen here")
+struct OpenHereTests {
+  /// The cells that `onWindowOpened` reported, in order.
+  private final class Uses {
+    var list: [CellRef] = []
+  }
+
+  private func record(_ engine: Engine) -> Uses {
+    let uses = Uses()
+    engine.onWindowOpened = { uses.list.append($1) }
+    return uses
+  }
+
+  @Test("the front window of the app moves to the cell, else the newest one")
+  func movesFront() throws {
+    for (order, moved) in [([WindowID(1), 3], WindowID(1)), ([], 3)] {
+      let (engine, backend) = try makeEngine()
+      engine.windowAppeared(snapshot(1))
+      engine.windowAppeared(snapshot(3))
+      backend.flush()
+      backend.frontToBack = order
+      let uses = record(engine)
+      #expect(!engine.openHere(bundleID: "dev.zed.Zed", cell: chat))
+      #expect(engine.state.contents(of: chat)?.windows == [moved])
+      #expect(uses.list == [chat])
+    }
+  }
+
+  @Test("a window of a hidden workspace moves in parked mode")
+  func movesHidden() throws {
+    let (engine, backend) = try makeEngine()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    engine.send(.activateWorkspace("mail"))
+    backend.flush()
+    let inbox = CellRef(workspace: "mail", cell: "inbox")
+    #expect(!engine.openHere(bundleID: "dev.zed.Zed", cell: inbox))
+    #expect(engine.state.cell(of: 1) == inbox)
+  }
+
+  @Test("the next opened window of the app gets the cell, above its rule and the cursor, once")
+  func waitsForWindow() throws {
+    let (engine, _) = try makeEngine()
+    engine.snapsToCursor = true
+    let uses = record(engine)
+    #expect(engine.openHere(bundleID: slack, cell: code))
+    #expect(engine.state.focus == code && uses.list.isEmpty)
+    engine.windowOpened(1, at: inChat)
+    engine.windowAppeared(snapshot(1, app: "other.app"))
+    engine.windowOpened(2, at: inChat)
+    engine.windowAppeared(snapshot(2, app: slack, isOnscreen: false))
+    engine.windowFocused(snapshot(2, app: slack))
+    engine.windowAppeared(snapshot(2, app: slack), isNearPosition: true)
+    engine.windowOpened(3, at: inChat)
+    engine.windowAppeared(snapshot(3, app: slack))
+    #expect(engine.state.cell(of: 2) == code && engine.state.cell(of: 3) == chat)
+    #expect(uses.list == [chat, code, chat])
+  }
+
+  @Test("a floating window that the app opens first does not use up the cell")
+  func splashWindow() throws {
+    let (engine, _) = try makeEngine()
+    #expect(engine.openHere(bundleID: slack, cell: code))
+    let splash = WindowSnapshot(
+      info: WindowInfo(
+        id: 1, bundleID: slack, title: "Welcome", role: "AXWindow", subrole: "AXDialog", hasZoomButton: false),
+      pid: 100, report: FrameReport(frame: elsewhere, isFullScreen: false), isOnscreen: true)
+    engine.windowOpened(1, at: inChat)
+    engine.windowFocused(splash)
+    engine.windowFocused(splash)
+    #expect(engine.state.cell(of: 1) == nil)
+    engine.windowOpened(2, at: inChat)
+    engine.windowAppeared(snapshot(2, app: slack))
+    #expect(engine.state.cell(of: 2) == code)
+  }
+
+  @Test(
+    "the wait ends at the deadline, on focus of an older window, and when the cell is hidden",
+    arguments: ["deadline", "focus", "hidden"])
+  func waitEnds(reason: String) throws {
+    let (engine, _) = try makeEngine()
+    engine.openingLifetime = reason == "deadline" ? .zero : .seconds(30)
+    #expect(engine.openHere(bundleID: slack, cell: code))
+    engine.openingLifetime = .seconds(30)
+    switch reason {
+    case "focus": engine.windowFocused(snapshot(1, app: slack, isOnscreen: false))
+    case "hidden": engine.send(.activateWorkspace("mail"))
+    default: break
+    }
+    engine.windowOpened(2, at: inCode)
+    engine.windowAppeared(snapshot(2, app: slack))
+    #expect(engine.state.cell(of: 2) == chat)
+  }
+
+  @Test("only opened windows count, also with a restore hint")
+  func history() throws {
+    let (engine, _) = try makeEngine()
+    let uses = record(engine)
+    engine.windowAppeared(snapshot(1))
+    engine.send(.assign(1, to: chat))
+    #expect(uses.list.isEmpty)
+    engine.restoreHint = { _, _ in RestoreTarget(cell: chat) }
+    engine.windowOpened(2, at: inCode)
+    engine.windowAppeared(snapshot(2))
+    #expect(uses.list == [chat])
+  }
+
+  @Test("a click during a Space move changes and counts nothing")
+  func duringTransfer() throws {
+    let (engine, _, spaces) = try makeTransferEngine()
+    spaces.windowSpaces[2] = 10
+    engine.windowAppeared(snapshot(2, app: slack))
+    engine.send(.focusWindow(1))
+    engine.send(.moveToDisplay(1))
+    let before = engine.state.cell(of: 2)
+    let uses = record(engine)
+    #expect(!engine.openHere(bundleID: slack, cell: wide))
+    #expect(engine.state.cell(of: 2) == before && uses.list.isEmpty)
   }
 }

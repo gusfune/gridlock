@@ -318,6 +318,13 @@ struct ReducerTests {
     #expect(reduce(start, .assign(9, to: chat)).1.isEmpty)
   }
 
+  @Test("assign moves a window out of a hidden workspace")
+  func assignFromHidden() throws {
+    let start = run(try makeState(), [.windowAppeared(window(1, app: "com.apple.mail"))]).0
+    #expect(start.cell(of: 1)?.workspace == "mail" && !start.isActive("mail"))
+    #expect(reduce(start, .assign(1, to: chat)).0.cell(of: 1) == chat)
+  }
+
   @Test("assign collapses an expanded cell first")
   func assignCollapses() throws {
     let start = run(

@@ -50,7 +50,10 @@ public final class Engine {
   public var splitsBrowserTabs = true
   /// `true` puts an opened window in the cell nearest to the cursor, unless its app has a home cell.
   public var snapsToCursor = false
-  /// How long a window counts as opened after it is first seen.
+  /// Called with the bundle ID and the cell when an opened window gets its first cell, and when
+  /// `openHere` moves a window.
+  public var onWindowOpened: ((String, CellRef) -> Void)?
+  /// How long a window counts as opened after it is first seen, and how long `openHere` waits.
   var openingLifetime = Duration.seconds(30)
   /// How long a moved tab's new window has to appear before the split gives up on it.
   var tabWindowTimeout = Duration.seconds(2)
@@ -103,6 +106,8 @@ public final class Engine {
   /// Windows that the user or an app opened. An entry stays after its placement with an old deadline,
   /// so the same window never counts as opened again.
   private var openings: [WindowID: Opening] = [:]
+  /// The app that `openHere` waits for. A new click replaces it.
+  private var pendingLaunch: PendingLaunch?
 
   /// Spaces mode when set: macOS Spaces show and hide workspaces. `nil` is parked mode. Set it before
   /// `start`.
@@ -417,13 +422,54 @@ public final class Engine {
   /// placed. A later call for the same window changes nothing.
   public func windowOpened(_ id: WindowID, at cursor: CGPoint) {
     if openings[id] == nil {
-      openings[id] = Opening(cursor: cursor, deadline: .now + openingLifetime)
+      openings[id] = Opening(cursor: cursor, start: .now, deadline: .now + openingLifetime)
     }
   }
 
   /// The opening of `id` while the window waits for its first placement.
   private func opening(of id: WindowID) -> Opening? {
     openings[id].flatMap { $0.deadline > .now ? $0 : nil }
+  }
+
+  /// Puts the app in `cell`: moves its frontmost window there, or gives the cell to the next window
+  /// that the app opens. Returns `true` when the caller must open the app.
+  ///
+  /// Spaces mode moves only windows in shown workspaces. macOS lets no app pull a window off a
+  /// hidden Space.
+  public func openHere(bundleID: String, cell: CellRef) -> Bool {
+    let candidates = owners.keys.filter { id in
+      guard infos[id]?.bundleID == bundleID, let source = state.cell(of: id) else {
+        return false
+      }
+      return spaceDriver == nil
+        || state.isActive(source.workspace) && !isSuspended(workspace: source.workspace)
+    }
+    guard let window = backend.windowOrder().first(where: candidates.contains) ?? candidates.max() else {
+      send(.focus(cell))
+      pendingLaunch = PendingLaunch(
+        bundleID: bundleID, cell: cell, start: .now, deadline: .now + openingLifetime)
+      return true
+    }
+    send(.assign(window, to: cell))
+    if state.cell(of: window) == cell {
+      onWindowOpened?(bundleID, cell)
+    }
+    return false
+  }
+
+  /// The cell that `openHere` keeps for `bundleID`. Drops the entry when it is too old or its cell
+  /// does not show any more.
+  private func pendingCell(for bundleID: String) -> CellRef? {
+    guard let pending = pendingLaunch, pending.bundleID == bundleID else {
+      return nil
+    }
+    guard pending.deadline > .now, state.contents(of: pending.cell) != nil,
+      state.isActive(pending.cell.workspace), !isSuspended(workspace: pending.cell.workspace)
+    else {
+      pendingLaunch = nil
+      return nil
+    }
+    return pending.cell
   }
 
   /// Snap mode: the visible cell nearest to `cursor`, for a window with no home cell and no `float`
@@ -500,7 +546,8 @@ public final class Engine {
     var target = target
     var arrival: Arrival?
     if target == nil, let opening,
-      let cell = snapCell(for: snapshot.info, scope: scope, cursor: opening.cursor)
+      let cell = pendingCell(for: snapshot.info.bundleID)
+        ?? snapCell(for: snapshot.info, scope: scope, cursor: opening.cursor)
     {
       target = RestoreTarget(cell: cell)
       if let source = scope, source != cell.workspace {
@@ -520,6 +567,12 @@ public final class Engine {
       ?? (isNearPosition && opening == nil ? state.positionTarget(of: snapshot.report.frame) : nil)
     observedSpaces[id] = space
     send(.windowAppeared(snapshot.info, restoreHint: hint, workspace: scope), arrival: arrival)
+    if opening != nil, let cell = state.cell(of: id) {
+      if pendingLaunch?.bundleID == snapshot.info.bundleID {
+        pendingLaunch = nil
+      }
+      onWindowOpened?(snapshot.info.bundleID, cell)
+    }
     if state.scratchpad.contains(id) {
       log("engine: placed \(snapshot.info.bundleID) window \(id) in the scratchpad")
     } else if state.cell(of: id) == nil {
@@ -547,6 +600,12 @@ public final class Engine {
   public func windowFocused(_ snapshot: WindowSnapshot) {
     let id = snapshot.info.id
     windowAppeared(snapshot)
+    // The app showed a window from before the click, so it opens no new one.
+    if let pending = pendingLaunch, pending.bundleID == snapshot.info.bundleID,
+      openings[id].map({ $0.start < pending.start }) ?? true
+    {
+      pendingLaunch = nil
+    }
     guard owners[id] != nil else {
       return
     }
@@ -1543,7 +1602,16 @@ private struct Placement {
 /// A window that was opened: the cursor then, and when that position stops to count.
 private struct Opening {
   let cursor: CGPoint
+  let start: ContinuousClock.Instant
   var deadline: ContinuousClock.Instant
+}
+
+/// The cell that the next window of an app gets (`Engine.openHere`).
+private struct PendingLaunch {
+  let bundleID: String
+  let cell: CellRef
+  let start: ContinuousClock.Instant
+  let deadline: ContinuousClock.Instant
 }
 
 /// A new window that goes to another display than `from`, the one it opened on.

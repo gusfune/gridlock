@@ -27,6 +27,8 @@ public protocol WindowBackend: AnyObject {
   func exists(_ window: WindowID) -> Bool
   /// `true` when the window is onscreen on the current desktop.
   func isOnscreen(_ window: WindowID) -> Bool
+  /// The onscreen windows of all apps, front to back.
+  func windowOrder() -> [WindowID]
   /// Reads where the close, minimize, and zoom buttons sit, relative to the window origin.
   /// Reports `nil` when the window has no such buttons or is gone.
   func readTitleBarButtons(of window: WindowID, completion: @escaping @MainActor @Sendable (CGRect?) -> Void)

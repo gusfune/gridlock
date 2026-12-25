@@ -122,6 +122,8 @@ final class HeaderOverlay {
   /// Shows a picture of the window in the tooltip of a background tab.
   var showsTabPreviews = true
 
+  /// The "Recently seen here" apps of an empty cell, in order.
+  var recentlySeen: (CellRef) -> [String] = { _ in [] }
   /// Draws an accent outline around the focused cell: its header and its window or empty body.
   var showsFocusBorder = false {
     didSet {
@@ -342,14 +344,18 @@ final class HeaderOverlay {
       }
     }
     host.rootView = EmptyCellView(
-      name: header.name, slotApps: header.slotApps, hiddenApps: hiddenApps, isRounded: isRounded,
+      name: header.name, slotApps: header.slotApps,
+      recentApps: header.isFixedLayout && header.tabs.isEmpty ? recentlySeen(cell) : [],
+      hiddenApps: hiddenApps, isRounded: isRounded,
       onFocus: { [weak self] in
         self?.engine?.send(hiddenApps.isEmpty ? .focus(cell) : .selectTab(cell, index: index))
       },
-      onLaunch: { [weak self] url in
-        self?.engine?.send(.focus(cell))
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-      })
+      onLaunch: { [weak self] bundleID, url in
+        if self?.engine?.openHere(bundleID: bundleID, cell: cell) == true {
+          NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+      },
+      onHover: { [weak self] in self?.showTooltip($0) })
     placeholder.setFrame(appKitFrame(frame), display: true)
     placeholder.orderFront(nil)
   }
@@ -475,7 +481,9 @@ final class HeaderOverlay {
     placeholder.level = Self.placeholderLevel
     placeholder.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenNone]
     placeholder.contentView = EmptyCellHostingView(
-      rootView: EmptyCellView(name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _ in }))
+      rootView: EmptyCellView(
+        name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _, _ in },
+        onHover: { _ in }))
     return PanelSet(panel: panel, host: host, block: block, fill: fill, placeholder: placeholder)
   }
 

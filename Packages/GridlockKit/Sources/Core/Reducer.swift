@@ -360,10 +360,10 @@ extension State {
     return swapCells(source, target)
   }
 
-  /// Both cells must be on active workspaces, so a drop never moves a window to a hidden workspace.
+  /// The target must be on an active workspace, so a window never moves to a hidden workspace.
   fileprivate mutating func assign(_ window: WindowID, to target: CellRef) -> [WindowID] {
     guard let source = cell(of: window), source != target, existing(target) != nil,
-      isActive(source.workspace), isActive(target.workspace)
+      isActive(target.workspace)
     else {
       return []
     }
