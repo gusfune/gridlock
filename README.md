@@ -26,6 +26,7 @@ Tiling window manager for macOS 14+.
 ## How it works
 
 - New window, no rule: goes to the focused cell if it is empty or has tabs. Otherwise the cell splits.
+- Snap mode: a new window joins the cell under the mouse, with no split. Rules and blueprint slots come first. Off by default, `snap-to-cursor`.
 - Rule, restore, or drag: stacks as a tab.
 - Every 10 s: puts back moved windows. An app that wins 3 times keeps its spot for 1 min.
 - Browser split: moves only the active tab (Chrome, Brave, Safari, English menus). Off with `split-browser-tabs = false`.
@@ -108,7 +109,7 @@ Menu:
 - "Apply blueprint…": Focus, Code, Comms, Columns, Quarters, Wide.
 - "Re-place all windows": fix lost windows. Runs by itself after display changes.
 - "Manage <app>": toggle the frontmost app. All regular apps are managed by default.
-- Tiles: Focus Border, Tab Previews, Fade Tints, Random Tints, Rounded Corners, Fill Corners, Browser Tabs, Control Socket.
+- Tiles: Focus Border, Tab Previews, Fade Tints, Random Tints, Rounded Corners, Fill Corners, Browser Tabs, Snap Mode, Control Socket.
 
 <img src="docs/media/blueprints.png" alt="Apply blueprint window with the Code blueprint selected" width="480">
 
@@ -178,6 +179,7 @@ header-height = 24
 rounded-corners = true
 corner-fill = false                       # needs Screen Recording
 split-browser-tabs = true
+snap-to-cursor = false                    # true: a new window opens in the cell under the mouse
 layout = "h(0.6, cell:main, cell:side)"   # h splits left to right, v top to bottom
 workspaces-per-display = 3   # parked mode, or with no Space counts
 workspaces = "spaces"         # or "parked"

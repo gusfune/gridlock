@@ -464,6 +464,22 @@ struct ReducerCellEditTests {
     #expect(unfixed.workspaces[0].layout.cellIDs == ["code", "chat", "chat-2"])
   }
 
+  @Test("a rule cell ranks above a blueprint slot, and a scope limits both")
+  func homeCell() throws {
+    let state = run(
+      try makeState(),
+      [
+        .applyLayout(
+          workspace: "dev", layout: try parseLayout("h(cell:code, cell:chat)"),
+          slots: ["code": ["com.tinyspeck.slackmacgap", "dev.zed.Zed"]], placements: [:])
+      ]
+    ).0
+    #expect(state.homeCell(for: window(1, app: "com.tinyspeck.slackmacgap"), scope: nil) == chat)
+    #expect(state.homeCell(for: window(1), scope: nil) == code)
+    #expect(state.homeCell(for: window(1), scope: "mail") == nil)
+    #expect(state.homeCell(for: window(1, app: "com.apple.systempreferences"), scope: nil) == nil)
+  }
+
   @Test("a new layout keeps the fixed setting of the workspace", arguments: [true, false])
   func applyLayoutKeepsFixed(isFixed: Bool) throws {
     let state = run(

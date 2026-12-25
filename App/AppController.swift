@@ -276,6 +276,7 @@ final class AppController: NSObject {
     overlay.isRounded = config.roundedCorners
     overlay.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
+    engine.snapsToCursor = config.snapsToCursor
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     overlay.showsFocusBorder = UserDefaults.standard.bool(forKey: Self.focusBorderKey)
     overlay.showsTabPreviews = Self.showsTabPreviews
@@ -408,6 +409,7 @@ final class AppController: NSObject {
     overlay?.isRounded = config.roundedCorners
     overlay?.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
+    engine.snapsToCursor = config.snapsToCursor
     logSpaceScopedRules(config)
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
@@ -944,6 +946,11 @@ final class AppController: NSObject {
         values.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs
       ),
       (
+        "Snap Mode", "cursorarrow.rays",
+        "A new window opens in the cell under the mouse. Rules and blueprint slots come first.",
+        values.snapsToCursor, SettingsCommand.snapsToCursor
+      ),
+      (
         "Control Socket", "point.3.connected.trianglepath.dotted",
         "Lets scripts and the Raycast Find Window command read the layout and run commands.",
         values.isControlSocketOn, SettingsCommand.controlSocket
@@ -1097,7 +1104,7 @@ final class AppController: NSObject {
       isRounded: applied.roundedCorners, fillsCorners: applied.cornerFill,
       hasRandomTints: overlay?.hasRandomTints ?? false,
       fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
-      splitsBrowserTabs: applied.splitBrowserTabs,
+      splitsBrowserTabs: applied.splitBrowserTabs, snapsToCursor: applied.snapsToCursor,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
       showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
       showsTabPreviews: Self.showsTabPreviews,
@@ -1136,6 +1143,8 @@ final class AppController: NSObject {
       setConfigKey("corner-fill", to: "\(isOn)")
     case .splitsBrowserTabs(let isOn):
       setConfigKey("split-browser-tabs", to: "\(isOn)")
+    case .snapsToCursor(let isOn):
+      setConfigKey("snap-to-cursor", to: "\(isOn)")
     case .manages(let bundleID, let isOn):
       setManaged(bundleID, isOn: isOn)
     case .randomTints(let isOn):

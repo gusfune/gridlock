@@ -40,6 +40,11 @@ public func isAboveNormalLayer(_ id: CGWindowID) -> Bool {
   return list.contains { ($0[kCGWindowLayer as String] as? Int ?? 0) > 0 }
 }
 
+/// Returns the highest window ID that the window server knows, onscreen or not.
+public func highestWindowID() -> CGWindowID {
+  windowInfo(options: .optionAll, relativeTo: kCGNullWindowID).max() ?? kCGNullWindowID
+}
+
 private func windowInfo(
   options: CGWindowListOption,
   relativeTo id: CGWindowID,

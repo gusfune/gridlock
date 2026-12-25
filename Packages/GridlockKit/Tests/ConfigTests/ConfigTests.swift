@@ -462,6 +462,13 @@ struct TomlEditTests {
     #expect(try parseConfig("split-browser-tabs = false\n").splitBrowserTabs == false)
     #expect(throws: ConfigError.self) { try parseConfig("split-browser-tabs = 1\n") }
   }
+
+  @Test("reads snap-to-cursor, off by default")
+  func snapToCursor() throws {
+    #expect(try parseConfig("").snapsToCursor == false)
+    #expect(try parseConfig("snap-to-cursor = true\n").snapsToCursor)
+    #expect(throws: ConfigError.self) { try parseConfig("snap-to-cursor = 1\n") }
+  }
 }
 
 @Suite("replacingTable and editingKeys")

@@ -1173,3 +1173,174 @@ struct SpaceTransferTests {
     #expect(backend.writes.last?.frame == CGRect(x: 8, y: 32, width: 984, height: 560))
   }
 }
+
+private let slack = "com.tinyspeck.slackmacgap"
+private let wide = CellRef(workspace: "side", cell: "wide")
+private let rightCursor = CGPoint(x: 1500, y: 300)
+
+@MainActor
+@Suite("Engine: opened windows and snap mode")
+struct SnapTests {
+  /// `makeEngine` with snap mode on and one window in each cell.
+  private func makeSnapEngine(rules: [Rule] = []) throws -> (Engine, FakeBackend) {
+    let (engine, backend) = try makeEngine(rules: rules)
+    engine.windowAppeared(snapshot(1))
+    engine.windowAppeared(snapshot(2, app: slack))
+    backend.flush()
+    engine.snapsToCursor = true
+    return (engine, backend)
+  }
+
+  @Test(
+    "an opened window joins the cell nearest to the cursor, with no split",
+    arguments: [
+      (CGPoint(x: 700, y: 100), "chat"), (CGPoint(x: 100, y: 100), "code"),
+      (CGPoint(x: 503, y: 300), "chat"), (CGPoint(x: 700, y: -20), "chat"),
+    ])
+  func snaps(cursor: CGPoint, cell: String) throws {
+    let (engine, _) = try makeSnapEngine()
+    let layout = engine.state.workspaces[0].layout
+    engine.windowOpened(3, at: cursor)
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.cell(of: 3) == CellRef(workspace: "dev", cell: cell))
+    #expect(engine.state.workspaces[0].layout == layout)
+  }
+
+  @Test("snap mode off, or a window that was not opened, splits as before")
+  func noSnap() throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.send(.focus(chat))
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.workspaces[0].layout.cellIDs.count == 3)
+    let (off, _) = try makeSnapEngine()
+    off.snapsToCursor = false
+    off.send(.focus(chat))
+    off.windowOpened(3, at: inCode)
+    off.windowAppeared(snapshot(3))
+    #expect(off.state.workspaces[0].layout.cellIDs.count == 3)
+  }
+
+  @Test(
+    "a rule, a slot, float, and scratchpad win over the cursor and over a rescan",
+    arguments: [true, false], [true, false])
+  func homeWins(isSnapOn: Bool, isNearPosition: Bool) throws {
+    let (engine, _) = try makeSnapEngine(rules: [
+      try Rule(app: "float.app", target: .float), try Rule(app: "scratch.app", target: .scratchpad),
+    ])
+    engine.snapsToCursor = isSnapOn
+    engine.send(
+      .applyLayout(
+        workspace: "dev", layout: engine.state.workspaces[0].layout, slots: ["chat": ["slot.app"]],
+        placements: [1: "code", 2: "chat"]))
+    for (id, app) in [(3, slack), (4, "slot.app"), (5, "float.app"), (6, "scratch.app")] {
+      engine.windowOpened(WindowID(id), at: inCode)
+      engine.windowAppeared(snapshot(WindowID(id), app: app), isNearPosition: isNearPosition)
+    }
+    #expect(engine.state.cell(of: 3) == chat && engine.state.cell(of: 4) == chat)
+    #expect(engine.state.cell(of: 5) == nil && engine.state.scratchpad == [6])
+  }
+
+  @Test("a snap ranks above a restore hint")
+  func aboveHint() throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.restoreHint = { _, _ in RestoreTarget(cell: code) }
+    engine.windowOpened(3, at: inChat)
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.cell(of: 3) == chat)
+  }
+
+  @Test("the first cursor counts, also when the window shows up on screen later")
+  func firstCursor() throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.windowOpened(3, at: inChat)
+    engine.windowAppeared(snapshot(3, isOnscreen: false))
+    engine.windowOpened(3, at: inCode)
+    engine.windowFocused(snapshot(3))
+    #expect(engine.state.cell(of: 3) == chat)
+    engine.windowOpened(3, at: inCode)
+    engine.windowAppeared(snapshot(3), isNearPosition: true)
+    #expect(engine.state.cell(of: 3) == chat)
+  }
+
+  @Test("an old opening and the opening of a window that is gone have no effect")
+  func staleOpenings() throws {
+    let (engine, backend) = try makeSnapEngine()
+    engine.openingLifetime = .zero
+    engine.windowOpened(3, at: inChat)
+    engine.windowAppeared(snapshot(3), isNearPosition: true)
+    #expect(engine.state.cell(of: 3) == code)
+    engine.openingLifetime = .seconds(30)
+    engine.windowOpened(4, at: inCode)
+    backend.gone = [4]
+    engine.windowsMaybeGone(pid: 100)
+    backend.gone = []
+    engine.windowOpened(4, at: inChat)
+    engine.windowAppeared(snapshot(4))
+    #expect(engine.state.cell(of: 4) == chat)
+  }
+
+  @Test("a window ID counts as new only above the horizon")
+  func newWindow() {
+    #expect(!isNewWindow(9, horizon: 10) && !isNewWindow(10, horizon: 10) && isNewWindow(11, horizon: 10))
+  }
+
+  @Test("an opened window goes to the display of the cursor and takes the focus there")
+  func otherDisplay() throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    let layouts = engine.state.workspaces.map(\.layout)
+    engine.snapsToCursor = true
+    spaces.windowSpaces[2] = 10
+    engine.windowOpened(2, at: rightCursor)
+    engine.windowAppeared(snapshot(2))
+    #expect(backend.writes == [WindowWrite(id: 2, frame: wideWindow)])
+    // A second window during the transfer stays on its display, with no split.
+    spaces.windowSpaces[3] = 10
+    engine.windowOpened(3, at: rightCursor)
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.cell(of: 3) == code)
+    spaces.windowSpaces[2] = 20
+    backend.flush()
+    #expect(engine.state.cell(of: 2) == wide)
+    #expect(backend.focused == [2])
+    #expect(engine.state.workspaces.map(\.layout) == layouts)
+    #expect(engine.state.contents(of: code)?.windows == [1, 3])
+  }
+
+  @Test("a new window leaves the empty cells and the tabs of the source display alone")
+  func sourceStays() throws {
+    let (engine, _, spaces) = try makeTransferEngine()
+    engine.send(.setFixedLayout(workspace: "dev", isOn: true))
+    spaces.windowSpaces[5] = 10
+    engine.windowAppeared(snapshot(5))
+    engine.send(.selectTab(code, index: 0))
+    let source = engine.state.workspaces[0]
+    engine.snapsToCursor = true
+    spaces.windowSpaces[2] = 10
+    engine.windowOpened(2, at: rightCursor)
+    engine.windowAppeared(snapshot(2))
+    #expect(engine.state.workspaces[0].cells == source.cells)
+    #expect(engine.state.workspaces[0].layout == source.layout)
+  }
+
+  @Test("a failed move puts the opened window in the workspace of its Space")
+  func failedMove() throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    engine.snapsToCursor = true
+    spaces.windowSpaces[2] = 10
+    engine.windowOpened(2, at: rightCursor)
+    engine.windowAppeared(snapshot(2))
+    backend.flush()
+    #expect(engine.state.cell(of: 2)?.workspace == "dev")
+  }
+
+  @Test("the nearest cell on a paused display gives no snap")
+  func pausedDisplay() throws {
+    let (engine, _, spaces) = try makeTransferEngine()
+    engine.snapsToCursor = true
+    engine.setSuspended("right", true)
+    spaces.windowSpaces[2] = 10
+    engine.windowOpened(2, at: rightCursor)
+    engine.windowAppeared(snapshot(2))
+    #expect(engine.state.cell(of: 2)?.workspace == "dev")
+  }
+}

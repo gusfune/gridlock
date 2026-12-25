@@ -15,6 +15,7 @@ struct SettingsValues: Equatable {
   var hasRandomTints = false
   var fadesUnfocusedTints = false
   var splitsBrowserTabs = true
+  var snapsToCursor = false
   var showsWindowIDs = false
   var showsFocusBorder = false
   var showsTabPreviews = true
@@ -56,6 +57,7 @@ enum SettingsCommand {
   case randomTints(Bool)
   case fadeTints(Bool)
   case splitsBrowserTabs(Bool)
+  case snapsToCursor(Bool)
   case showsWindowIDs(Bool)
   case focusBorder(Bool)
   case tabPreviews(Bool)
@@ -323,6 +325,10 @@ private struct BehaviourTab: View {
         Toggle(isOn: binding(model, \.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs)) {
           Text("Split moves only the active browser tab")
           Text("Off: a split moves the whole browser window.")
+        }
+        Toggle(isOn: binding(model, \.snapsToCursor, SettingsCommand.snapsToCursor)) {
+          Text("Snap mode")
+          Text("A new window opens in the cell under the mouse. Rules and blueprint slots come first.")
         }
         Toggle(isOn: binding(model, \.isControlSocketOn, SettingsCommand.controlSocket)) {
           Text("Control socket")

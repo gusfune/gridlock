@@ -249,8 +249,7 @@ extension State {
       scratchpad.append(info.id)
       return []
     }
-    let explicit =
-      hinted ?? rule.flatMap { ruleCell($0, scope: scope) } ?? slotCell(for: info.bundleID, scope: scope)
+    let explicit = hinted ?? homeCell(for: info, scope: scope)
     let base = scope.map { scope in focus.flatMap { $0.workspace == scope ? $0 : nil } ?? entryCell(of: scope)
     }
     let fallback = explicit == nil ? (base ?? focus).map { cellForNewWindow($0) } : nil
@@ -893,6 +892,13 @@ extension State {
   }
 
   /// Returns `ref` when that cell exists.
+  /// The cell that a rule, else a blueprint slot, gives to the app of `info`. With a `scope`, only
+  /// that workspace.
+  public func homeCell(for info: WindowInfo, scope: String?) -> CellRef? {
+    matchRule(rules, bundleID: info.bundleID, title: info.title).flatMap { ruleCell($0, scope: scope) }
+      ?? slotCell(for: info.bundleID, scope: scope)
+  }
+
   private func existing(_ ref: CellRef) -> CellRef? {
     contents(of: ref) == nil ? nil : ref
   }
