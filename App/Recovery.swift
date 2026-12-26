@@ -133,16 +133,23 @@ final class StateStore {
 
   /// Counts one window that `bundleID` opened in `cell`. `cellIDs` are the cells of its workspace now.
   func recordUse(bundleID: String, cell: CellRef, cellIDs: [CellID]) {
-    file.setups[setupKey, default: SetupState()].appUse[cell.workspace, default: AppUse()]
-      .record(bundleID, in: cell.cell, cellIDs: cellIDs)
+    updateUse(of: cell.workspace) { $0.record(bundleID, in: cell.cell, cellIDs: cellIDs) }
+  }
+
+  /// Changes and saves the app use of `workspace` in the current setup.
+  func updateUse(of workspace: String, _ change: (inout AppUse) -> Void) {
+    change(&file.setups[setupKey, default: SetupState()].appUse[workspace, default: AppUse()])
     write()
+  }
+
+  func appUse(of workspace: String) -> AppUse {
+    file.setups[setupKey]?.appUse[workspace] ?? AppUse()
   }
 
   /// The "Recently seen here" apps of `cell` in the current setup.
   func recentApps(in cell: CellRef, excluding: Set<String>) -> [String] {
     recentlySeen(
-      in: cell, use: file.setups[setupKey]?.appUse[cell.workspace] ?? AppUse(),
-      hints: liveHints + pendingHints, excluding: excluding)
+      in: cell, use: appUse(of: cell.workspace), hints: liveHints + pendingHints, excluding: excluding)
   }
 
   /// The cell for a window that appears, from the hints of earlier runs. A matched hint is used up.

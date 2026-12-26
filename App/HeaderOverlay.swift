@@ -47,6 +47,8 @@ final class HeaderOverlay {
   private var unlocked: [WindowID: Date] = [:]
   private var resampleTimer: Timer?
   private var tooltipTask: Task<Void, Never>?
+  /// Hides the tooltip when a menu opens, because the tooltip can cover the menu.
+  private var menuObserver: (any NSObjectProtocol)?
   private lazy var tooltipPanel = makeTooltipPanel()
   private var activeWindows: [CellRef: WindowID] = [:]
   private var reorderTask: Task<Void, Never>?
@@ -122,8 +124,9 @@ final class HeaderOverlay {
   /// Shows a picture of the window in the tooltip of a background tab.
   var showsTabPreviews = true
 
-  /// The "Recently seen here" apps of an empty cell, in order.
-  var recentlySeen: (CellRef) -> [String] = { _ in [] }
+  var cellApps: (CellRef) -> CellApps = { _ in CellApps() }
+  /// Saves a choice from the right-click menu of an empty cell.
+  var onAppAction: (CellAppAction, CellRef) -> Void = { _, _ in }
   /// Draws an accent outline around the focused cell: its header and its window or empty body.
   var showsFocusBorder = false {
     didSet {
@@ -139,6 +142,11 @@ final class HeaderOverlay {
     self.engine = engine
     allowCursorInBackground()
     watchDrags()
+    menuObserver = NotificationCenter.default.addObserver(
+      forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.showTooltip(nil) }
+    }
     sampler.onChange = { [weak self] in self?.update() }
     modifierWatcher = ModifierWatcher { [weak self] held in
       guard let self else {
@@ -343,9 +351,12 @@ final class HeaderOverlay {
         names.append(name)
       }
     }
+    var apps = header.tabs.isEmpty ? cellApps(cell) : CellApps()
+    if !header.isFixedLayout {
+      apps.recent = []
+    }
     host.rootView = EmptyCellView(
-      name: header.name, slotApps: header.slotApps,
-      recentApps: header.isFixedLayout && header.tabs.isEmpty ? recentlySeen(cell) : [],
+      name: header.name, slotApps: header.slotApps, cellApps: apps,
       hiddenApps: hiddenApps, isRounded: isRounded,
       onFocus: { [weak self] in
         self?.engine?.send(hiddenApps.isEmpty ? .focus(cell) : .selectTab(cell, index: index))
@@ -354,6 +365,10 @@ final class HeaderOverlay {
         if self?.engine?.openHere(bundleID: bundleID, cell: cell) == true {
           NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
+      },
+      onAppAction: { [weak self] action in
+        self?.onAppAction(action, cell)
+        self?.update()
       },
       onHover: { [weak self] in self?.showTooltip($0) })
     placeholder.setFrame(appKitFrame(frame), display: true)
@@ -482,8 +497,9 @@ final class HeaderOverlay {
     placeholder.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenNone]
     placeholder.contentView = EmptyCellHostingView(
       rootView: EmptyCellView(
-        name: "", slotApps: [], isRounded: isRounded, onFocus: {}, onLaunch: { _, _ in },
-        onHover: { _ in }))
+        name: "", slotApps: [], cellApps: CellApps(), isRounded: isRounded, onFocus: {},
+        onLaunch: { _, _ in },
+        onAppAction: { _ in }, onHover: { _ in }))
     return PanelSet(panel: panel, host: host, block: block, fill: fill, placeholder: placeholder)
   }
 

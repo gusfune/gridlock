@@ -264,13 +264,26 @@ final class AppController: NSObject {
       let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
       store.recordUse(bundleID: bundleID, cell: cell, cellIDs: workspace?.layout.cellIDs ?? [])
     }
-    overlay.recentlySeen = { [weak self, weak engine] cell in
+    overlay.cellApps = { [weak self, weak engine] cell in
       guard let self else {
-        return []
+        return CellApps()
       }
-      let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
-      return self.store.recentApps(in: cell, excluding: Set(workspace?.slots[cell.cell] ?? []))
-        .filter(self.isManaged)
+      let slots = engine?.state.workspaces.first { $0.name == cell.workspace }?.slots[cell.cell] ?? []
+      let use = self.store.appUse(of: cell.workspace)
+      return CellApps(
+        pinned: use.pinned[cell.cell] ?? [],
+        recent: self.store.recentApps(in: cell, excluding: Set(slots)).filter(self.isManaged),
+        hasHidden: use.hidden[cell.cell] != nil)
+    }
+    overlay.onAppAction = { [store] action, cell in
+      store.updateUse(of: cell.workspace) { use in
+        switch action {
+        case .pin(let bundleID): use.pin(bundleID, in: cell.cell)
+        case .unpin(let bundleID): use.unpin(bundleID, in: cell.cell)
+        case .hide(let bundleID): use.hide(bundleID, in: cell.cell)
+        case .resetHidden: use.resetHidden(in: cell.cell)
+        }
+      }
     }
     engine.spaceDriver = spaceControl
     logSpaceScopedRules(config)

@@ -103,7 +103,7 @@ Mouse:
 - Drag a header onto a cell: swap cells.
 - Drag a title bar onto a cell: move the window.
 - Click an empty cell: the next window goes there.
-- "Recently seen here": an empty cell of a fixed grid shows the apps of that cell, then of that workspace. Apps you open most come first, then apps whose windows were there last. A click moves the app's front window there, or opens the app there. A window on another Space does not move: macOS shows its Space instead.
+- "Recently seen here": an empty cell of a fixed grid shows the apps of that cell, then of that workspace. Apps you open most come first, then apps whose windows were there last. A click moves the app's front window there, or opens the app there. A window on another Space does not move: macOS shows its Space instead. Right-click an icon to pin or hide the app in that cell. "Pin" moves it to the front of the "Open <app>" buttons (at most three pins, right-click to unpin). "Hide" removes it until you right-click the empty cell and choose "Reset Hidden Apps".
 
 Menu:
 

@@ -46,14 +46,49 @@ public struct RestoreHint: Codable, Sendable, Equatable {
   }
 }
 
-/// How many windows each app opened in one workspace, by bundle ID.
+/// How many windows each app opened in one workspace, and the apps pinned or hidden in its cells, by
+/// bundle ID.
 public struct AppUse: Codable, Sendable, Equatable {
+  /// A cell shows at most this many app buttons, so it keeps no more pins.
+  public static let maxPinned = 3
+
   public var workspace: [String: Int] = [:]
   public var cells: [CellID: [String: Int]] = [:]
+  /// Newest pin first.
+  public private(set) var pinned: [CellID: [String]] = [:]
+  /// Apps that stay out of "Recently seen here" until `resetHidden`.
+  public private(set) var hidden: [CellID: [String]] = [:]
 
   public init(workspace: [String: Int] = [:], cells: [CellID: [String: Int]] = [:]) {
     self.workspace = workspace
     self.cells = cells
+  }
+
+  /// `pinned` and `hidden` are missing in older files.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    workspace = try container.decode([String: Int].self, forKey: .workspace)
+    cells = try container.decode([CellID: [String: Int]].self, forKey: .cells)
+    pinned = try container.decodeIfPresent([CellID: [String]].self, forKey: .pinned) ?? [:]
+    hidden = try container.decodeIfPresent([CellID: [String]].self, forKey: .hidden) ?? [:]
+  }
+
+  /// Puts the app first. The oldest pin above `maxPinned` goes back to "Recently seen here".
+  public mutating func pin(_ bundleID: String, in cell: CellID) {
+    let others = (pinned[cell] ?? []).filter { $0 != bundleID }
+    pinned[cell] = Array(([bundleID] + others).prefix(Self.maxPinned))
+  }
+
+  public mutating func unpin(_ bundleID: String, in cell: CellID) {
+    pinned[cell]?.removeAll { $0 == bundleID }
+  }
+
+  public mutating func hide(_ bundleID: String, in cell: CellID) {
+    hidden[cell, default: []].append(bundleID)
+  }
+
+  public mutating func resetHidden(in cell: CellID) {
+    hidden[cell] = nil
   }
 
   /// Adds one use, and drops the counts of cells that are not in `cellIDs`.
@@ -66,6 +101,7 @@ public struct AppUse: Codable, Sendable, Equatable {
 
 /// The apps of an empty cell's "Recently seen here" row, each once: the apps of `cell`, then the apps
 /// of its workspace. In both parts the opened apps come first, by count, then the apps of `hints`.
+/// The pinned and hidden apps of `cell` are left out.
 public func recentlySeen(
   in cell: CellRef, use: AppUse, hints: [RestoreHint], excluding: Set<String>
 ) -> [String] {
@@ -75,7 +111,7 @@ public func recentlySeen(
   let apps =
     ranked(use.cells[cell.cell] ?? [:]) + hints.filter { $0.cell == cell }.map(\.bundleID)
     + ranked(use.workspace) + hints.filter { $0.cell.workspace == cell.workspace }.map(\.bundleID)
-  var seen = excluding
+  var seen = excluding.union(use.pinned[cell.cell] ?? []).union(use.hidden[cell.cell] ?? [])
   return apps.filter { seen.insert($0).inserted }
 }
 

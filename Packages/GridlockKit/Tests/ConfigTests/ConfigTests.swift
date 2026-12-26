@@ -406,6 +406,41 @@ struct RestoreHintTests {
     #expect(recentlySeen(in: code, use: AppUse(), hints: hints, excluding: ["y"]) == ["e", "x"])
   }
 
+  @Test("a pinned or hidden app leaves Recently seen here in its cell only, until unpin or reset")
+  func pinAndHide() throws {
+    var use = AppUse(workspace: ["a": 3, "b": 2, "c": 1])
+    let recent = { (use: AppUse, cell: String) in
+      recentlySeen(in: CellRef(workspace: "dev", cell: cell), use: use, hints: [], excluding: [])
+    }
+    use.pin("a", in: "code")
+    use.hide("b", in: "code")
+    #expect(recent(use, "code") == ["c"])
+    #expect(recent(use, "chat") == ["a", "b", "c"])
+    #expect(try JSONDecoder().decode(AppUse.self, from: JSONEncoder().encode(use)) == use)
+    use.record("b", in: "code", cellIDs: ["code"])
+    #expect(recent(use, "code") == ["c"])
+    use.resetHidden(in: "code")
+    use.unpin("a", in: "code")
+    #expect(recent(use, "code") == ["b", "a", "c"])
+  }
+
+  @Test("the newest pin is first, and the oldest pin above the limit is dropped")
+  func pinOrder() {
+    var use = AppUse()
+    for app in ["a", "b", "c", "a", "d"] {
+      use.pin(app, in: "code")
+    }
+    #expect(use.pinned["code"] == ["d", "a", "c"])
+  }
+
+  @Test("app use from before pins decodes with no pins")
+  func useWithoutPins() throws {
+    let data = Data(#"{"workspace": {"a": 1}, "cells": {"code": {"a": 1}}}"#.utf8)
+    #expect(
+      try JSONDecoder().decode(AppUse.self, from: data)
+        == AppUse(workspace: ["a": 1], cells: ["code": ["a": 1]]))
+  }
+
   @Test("a recorded use counts for the cell and the workspace, and drops cells that are gone")
   func recordUse() {
     var use = AppUse(workspace: ["a": 1], cells: ["old": ["a": 1]])
