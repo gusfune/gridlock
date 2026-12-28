@@ -131,6 +131,15 @@ final class StateStore {
     write()
   }
 
+  func keepCell(_ target: RestoreTarget, for bundleID: String) {
+    file.setups[setupKey, default: SetupState()].keptCells[bundleID] = target
+    write()
+  }
+
+  func keptCell(for bundleID: String) -> RestoreTarget? {
+    file.setups[setupKey]?.keptCells[bundleID]
+  }
+
   /// Counts one window that `bundleID` opened in `cell`. `cellIDs` are the cells of its workspace now.
   func recordUse(bundleID: String, cell: CellRef, cellIDs: [CellID]) {
     updateUse(of: cell.workspace) { $0.record(bundleID, in: cell.cell, cellIDs: cellIDs) }

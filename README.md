@@ -26,7 +26,8 @@ Tiling window manager for macOS 14+.
 ## How it works
 
 - New window, no rule: goes to the focused cell if it is empty or has tabs. Otherwise the cell splits.
-- Snap mode: a new window joins the cell under the mouse, with no split. Rules and blueprint slots come first. Off by default, `snap-to-cursor`.
+- Snap mode: a new window joins the cell under the mouse, with no split. Rules, apps you moved, and blueprint slots come first. Off by default, `snap-to-cursor`.
+- Moved apps: move a window and leave it there for 10 s. New windows of that app then open in that cell, if its workspace shows. A `[[rule]]` wins.
 - Rule, restore, or drag: stacks as a tab.
 - Every 10 s: puts back moved windows. An app that wins 3 times keeps its spot for 1 min.
 - Browser split: moves only the active tab (Chrome, Brave, Safari, English menus). Off with `split-browser-tabs = false`.

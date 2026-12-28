@@ -53,6 +53,13 @@ public final class Engine {
   /// Called with the bundle ID and the cell when an opened window gets its first cell, and when
   /// `openHere` moves a window.
   public var onWindowOpened: ((String, CellRef) -> Void)?
+  /// The cell where the user last kept a window of the app (`onMoveKept`), by bundle ID.
+  public var keptCell: ((String) -> RestoreTarget?)?
+  /// Called with the bundle ID and the cell when a window the user moved stays there for `keepDelay`.
+  public var onMoveKept: ((String, RestoreTarget) -> Void)?
+  var keepDelay = Duration.seconds(10)
+  /// When the user last moved each window, while `keepDelay` runs.
+  private var moves: [WindowID: ContinuousClock.Instant] = [:]
   /// How long a window counts as opened after it is first seen, and how long `openHere` waits.
   var openingLifetime = Duration.seconds(30)
   /// How long a moved tab's new window has to appear before the split gives up on it.
@@ -128,6 +135,8 @@ public final class Engine {
   private var nextTransactionID = 0
   /// How long a frame write onto another display, or one carry step, may take.
   var transactionStepTimeout = Duration.seconds(2)
+  /// The wait before a transfer that macOS has not done yet writes its frame again.
+  var transferRetryDelay = Duration.milliseconds(100)
   /// How many `send` calls run now, one inside the other.
   private var sendDepth = 0
   /// The deepest `send` nesting allowed. A reload inside a Space change nests 2 deep, so this
@@ -224,6 +233,11 @@ public final class Engine {
     } else {
       apply(effects)
     }
+    if event.movesWindows {
+      for id in owners.keys where state.cell(of: id) != previous.cell(of: id) {
+        watchMove(of: id)
+      }
+    }
     for id in state.floating where placements[id] != nil {
       placements[id] = nil
       overflows[id] = nil
@@ -236,6 +250,27 @@ public final class Engine {
       }
     }
     onChange?()
+  }
+
+  /// Reports the cell of `id` when the window is still there after `keepDelay` with no other move. A
+  /// failed move between displays puts the window back, so it is not reported.
+  private func watchMove(of id: WindowID) {
+    let cell = state.cell(of: id)
+    let start = ContinuousClock.now
+    let delay = keepDelay
+    moves[id] = start
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard let self, self.moves[id] == start else {
+        return
+      }
+      self.moves[id] = nil
+      guard let cell, self.state.cell(of: id) == cell, let bundleID = self.infos[id]?.bundleID else {
+        return
+      }
+      self.log("engine: \(bundleID) now opens in \(cell.workspace)/\(cell.cell)")
+      self.onMoveKept?(bundleID, RestoreTarget(cell: cell, center: self.state.relativeCenter(of: cell)))
+    }
   }
 
   /// The window that takes focus after a command: the top scratchpad window when the command showed
@@ -470,6 +505,18 @@ public final class Engine {
     return pending.cell
   }
 
+  /// The kept cell of an app with no rule. `nil` when its workspace does not show, because a new
+  /// window cannot go to a hidden Space.
+  private func keptTarget(for info: WindowInfo) -> RestoreTarget? {
+    guard matchRule(state.rules, bundleID: info.bundleID, title: info.title) == nil,
+      let kept = keptCell?(info.bundleID), state.isActive(kept.cell.workspace),
+      !isSuspended(workspace: kept.cell.workspace)
+    else {
+      return nil
+    }
+    return kept
+  }
+
   /// Snap mode: the visible cell nearest to `cursor`, for a window with no home cell and no `float`
   /// or `scratchpad` rule. `nil` when that cell is on a paused display.
   private func snapCell(for info: WindowInfo, scope: String?, cursor: CGPoint) -> CellRef? {
@@ -544,14 +591,15 @@ public final class Engine {
     var target = target
     var arrival: Arrival?
     if target == nil, let opening,
-      let cell = pendingCell(for: snapshot.info.bundleID)
-        ?? snapCell(for: snapshot.info, scope: scope, cursor: opening.cursor)
+      let opened = pendingCell(for: snapshot.info.bundleID).map({ RestoreTarget(cell: $0) })
+        ?? keptTarget(for: snapshot.info)
+        ?? snapCell(for: snapshot.info, scope: scope, cursor: opening.cursor).map({ RestoreTarget(cell: $0) })
     {
-      target = RestoreTarget(cell: cell)
-      if let source = scope, source != cell.workspace {
+      target = opened
+      if let source = scope, source != opened.cell.workspace {
         if transaction == nil {
           arrival = state.workspaces.first { $0.name == source }.map { (id, $0.display) }
-          scope = cell.workspace
+          scope = opened.cell.workspace
         } else {
           log("engine: a Space move is running; window \(id) stays on its display")
           target = state.positionTarget(of: snapshot.report.frame)
@@ -1061,6 +1109,10 @@ public final class Engine {
       }
       if transaction.carry?.window == id, transaction.phase == .write, actual != nil {
         navigate(transaction.id)
+      } else if transaction.carry == nil, actual != nil,
+        spaceDriver?.spaces(of: [id])[id] != participant.space
+      {
+        retryTransfer(of: id, in: transaction.id)
       } else {
         finishParticipant(id, isGone: false)
       }
@@ -1265,6 +1317,7 @@ public final class Engine {
     titleBarButtons[id] = nil
     dragged[id] = nil
     observedSpaces[id] = nil
+    moves[id] = nil
   }
 
   // MARK: Native Spaces
@@ -1482,6 +1535,20 @@ public final class Engine {
     return true
   }
 
+  /// Writes the frame of `window` again. An app can undo the first write while its drag ends, and
+  /// macOS can report the old Space for a moment. `expire` ends the retries.
+  private func retryTransfer(of window: WindowID, in id: Int) {
+    let delay = transferRetryDelay
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard let self, self.transaction?.id == id, self.transaction?.participants[window]?.isDone == false
+      else {
+        return
+      }
+      self.write(window)
+    }
+  }
+
   /// Ends transaction `id` when it is still in `phase` after `delay`. A carry gets its mouse
   /// released first.
   private func expire(_ id: Int, phase: SpaceTransaction.Phase, after delay: Duration) {
@@ -1515,7 +1582,9 @@ public final class Engine {
     transaction?.participants[id]?.isDone = true
     transaction?.participants[id]?.hasSucceeded = hasSucceeded
     if !isGone, !hasSucceeded {
-      log("engine: \(transaction?.carry == nil ? "transfer" : "carry") of window \(id) failed")
+      log(
+        "engine: \(transaction?.carry == nil ? "transfer" : "carry") of window \(id) failed, frame "
+          + "\(placements[id].map { "\($0.expected)" } ?? "unknown")")
     }
     guard let transaction, transaction.participants.values.allSatisfy(\.isDone) else {
       return
@@ -1524,6 +1593,9 @@ public final class Engine {
     // Reconcile: a window on an unexpected Space goes to that Space's workspace, and a carry that
     // landed moves its window to the target entry cell.
     spacesChanged()
+    if let carry = transaction.carry, transaction.participants[carry.window]?.hasSucceeded == true {
+      watchMove(of: carry.window)
+    }
     let windows = Array(transaction.participants.keys)
     enforce(windows)
     let failed = Set(transaction.participants.filter { !$0.value.hasSucceeded }.keys)
@@ -1675,6 +1747,14 @@ extension Event {
       .expand, .toggleTabs, .removeCell, .activateWorkspace, .moveToWorkspace, .moveToDisplay, .applyLayout,
       .toggleScratchpad, .moveToScratchpad, .focusWindow:
       true
+    }
+  }
+
+  /// `true` for commands that put a window in another cell of the user's choice.
+  fileprivate var movesWindows: Bool {
+    switch self {
+    case .assign, .swapCells, .swap, .moveTab, .moveToWorkspace, .moveToDisplay: true
+    default: false
     }
   }
 

@@ -260,6 +260,8 @@ final class AppController: NSObject {
     }
     engine.setLicensedDisplays(licensedDisplays(displays)) {}
     engine.restoreHint = { [store] in store.takeHint(for: $0, order: $1) }
+    engine.keptCell = { [store] in store.keptCell(for: $0) }
+    engine.onMoveKept = { [store] in store.keepCell($1, for: $0) }
     engine.onWindowOpened = { [store, weak engine] bundleID, cell in
       let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
       store.recordUse(bundleID: bundleID, cell: cell, cellIDs: workspace?.layout.cellIDs ?? [])

@@ -1177,13 +1177,35 @@ struct SpaceTransferTests {
   }
 
   @Test("a transfer that leaves the window on its old Space puts it back in that workspace")
-  func failedTransfer() throws {
+  func failedTransfer() async throws {
     let (engine, backend, _) = try makeTransferEngine()
+    engine.transactionStepTimeout = .milliseconds(10)
+    engine.keepDelay = .milliseconds(50)
+    var kept: [String] = []
+    engine.onMoveKept = { bundleID, _ in kept.append(bundleID) }
     engine.send(.moveToDisplay(1))
     backend.flush()
+    try await Task.sleep(for: .milliseconds(200))
+    backend.flush()
+    #expect(kept.isEmpty)
     #expect(engine.state.cell(of: 1)?.workspace == "dev")
     #expect(backend.focused.isEmpty)
     #expect(backend.writes.last?.frame == CGRect(x: 8, y: 32, width: 984, height: 560))
+  }
+
+  @Test("a transfer writes again when macOS still reports the old Space")
+  func retriedTransfer() async throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    engine.transferRetryDelay = .milliseconds(10)
+    engine.send(.moveToDisplay(1))
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == wide)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(backend.writes == Array(repeating: WindowWrite(id: 1, frame: wideWindow), count: 2))
+    spaces.windowSpaces[1] = 20
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == wide)
+    #expect(backend.focused == [1])
   }
 }
 
@@ -1251,6 +1273,59 @@ struct SnapTests {
     }
     #expect(engine.state.cell(of: 3) == chat && engine.state.cell(of: 4) == chat)
     #expect(engine.state.cell(of: 5) == nil && engine.state.scratchpad == [6])
+  }
+
+  @Test("a move counts after the delay, and only when the window stays")
+  func keptMove() async throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.keepDelay = .milliseconds(50)
+    var kept: [String: RestoreTarget] = [:]
+    engine.onMoveKept = { kept[$0] = $1 }
+    // Keeps the cell `code` when window 1 leaves it.
+    engine.send(.setFixedLayout(workspace: "dev", isOn: true))
+    engine.send(.assign(1, to: chat))
+    #expect(kept.isEmpty)
+    engine.send(.assign(1, to: code))
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(kept.keys.sorted() == ["dev.zed.Zed"])
+    #expect(kept["dev.zed.Zed"]?.cell == code)
+  }
+
+  @Test("an opened window goes to the kept cell, above the cursor and a slot, below a rule")
+  func keptCellWins() throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.keptCell = { _ in RestoreTarget(cell: code) }
+    engine.send(
+      .applyLayout(
+        workspace: "dev", layout: engine.state.workspaces[0].layout, slots: ["chat": ["slot.app"]],
+        placements: [1: "code", 2: "chat"]))
+    for (id, app) in [(3, "dev.zed.Zed"), (4, "slot.app"), (5, slack)] {
+      engine.windowOpened(WindowID(id), at: inChat)
+      engine.windowAppeared(snapshot(WindowID(id), app: app))
+    }
+    #expect(engine.state.cell(of: 3) == code && engine.state.cell(of: 4) == code)
+    #expect(engine.state.cell(of: 5) == chat)
+  }
+
+  @Test("a kept cell in a hidden workspace leaves the choice to the cursor")
+  func keptCellHidden() throws {
+    let (engine, _) = try makeSnapEngine()
+    engine.keptCell = { _ in RestoreTarget(cell: CellRef(workspace: "mail", cell: "inbox")) }
+    engine.windowOpened(3, at: inChat)
+    engine.windowAppeared(snapshot(3))
+    #expect(engine.state.cell(of: 3) == chat)
+  }
+
+  @Test("a kept cell on another display gets the opened window")
+  func keptCellOtherDisplay() throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    engine.keptCell = { _ in RestoreTarget(cell: wide) }
+    spaces.windowSpaces[2] = 10
+    engine.windowOpened(2, at: inCode)
+    engine.windowAppeared(snapshot(2))
+    spaces.windowSpaces[2] = 20
+    backend.flush()
+    #expect(engine.state.cell(of: 2) == wide)
   }
 
   @Test("a snap ranks above a restore hint")
@@ -1336,13 +1411,15 @@ struct SnapTests {
   }
 
   @Test("a failed move puts the opened window in the workspace of its Space")
-  func failedMove() throws {
+  func failedMove() async throws {
     let (engine, backend, spaces) = try makeTransferEngine()
+    engine.transactionStepTimeout = .milliseconds(10)
     engine.snapsToCursor = true
     spaces.windowSpaces[2] = 10
     engine.windowOpened(2, at: rightCursor)
     engine.windowAppeared(snapshot(2))
     backend.flush()
+    try await Task.sleep(for: .milliseconds(100))
     #expect(engine.state.cell(of: 2)?.workspace == "dev")
   }
 

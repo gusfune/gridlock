@@ -127,20 +127,24 @@ public struct SetupState: Codable, Sendable, Equatable {
   public var gatedLayoutOverrides: [String: StoredLayout] = [:]
   /// The "Recently seen here" counts by workspace name.
   public var appUse: [String: AppUse] = [:]
+  /// The cell where the user last kept a window of each app, by bundle ID.
+  public var keptCells: [String: RestoreTarget] = [:]
 
   public init(
     layoutOverrides: [String: StoredLayout] = [:], hints: [RestoreHint] = [], activeWorkspaces: [String] = [],
-    gatedLayoutOverrides: [String: StoredLayout] = [:], appUse: [String: AppUse] = [:]
+    gatedLayoutOverrides: [String: StoredLayout] = [:], appUse: [String: AppUse] = [:],
+    keptCells: [String: RestoreTarget] = [:]
   ) {
     self.layoutOverrides = layoutOverrides
     self.hints = hints
     self.activeWorkspaces = activeWorkspaces
     self.gatedLayoutOverrides = gatedLayoutOverrides
     self.appUse = appUse
+    self.keptCells = keptCells
   }
 
   private enum CodingKeys: String, CodingKey {
-    case layoutOverrides, hints, activeWorkspaces, gatedLayoutOverrides, appUse
+    case layoutOverrides, hints, activeWorkspaces, gatedLayoutOverrides, appUse, keptCells
   }
 
   /// Missing keys decode with their defaults, so a file from an older build stays readable.
@@ -153,7 +157,8 @@ public struct SetupState: Codable, Sendable, Equatable {
       activeWorkspaces: try container.decodeIfPresent([String].self, forKey: .activeWorkspaces) ?? [],
       gatedLayoutOverrides: try container.decodeIfPresent(
         [String: StoredLayout].self, forKey: .gatedLayoutOverrides) ?? [:],
-      appUse: try container.decodeIfPresent([String: AppUse].self, forKey: .appUse) ?? [:])
+      appUse: try container.decodeIfPresent([String: AppUse].self, forKey: .appUse) ?? [:],
+      keptCells: try container.decodeIfPresent([String: RestoreTarget].self, forKey: .keptCells) ?? [:])
   }
 }
 
