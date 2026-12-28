@@ -1177,13 +1177,31 @@ struct SpaceTransferTests {
   }
 
   @Test("a transfer that leaves the window on its old Space puts it back in that workspace")
-  func failedTransfer() throws {
+  func failedTransfer() async throws {
     let (engine, backend, _) = try makeTransferEngine()
+    engine.transactionStepTimeout = .milliseconds(10)
     engine.send(.moveToDisplay(1))
+    backend.flush()
+    try await Task.sleep(for: .milliseconds(100))
     backend.flush()
     #expect(engine.state.cell(of: 1)?.workspace == "dev")
     #expect(backend.focused.isEmpty)
     #expect(backend.writes.last?.frame == CGRect(x: 8, y: 32, width: 984, height: 560))
+  }
+
+  @Test("a transfer writes again when macOS still reports the old Space")
+  func retriedTransfer() async throws {
+    let (engine, backend, spaces) = try makeTransferEngine()
+    engine.transferRetryDelay = .milliseconds(10)
+    engine.send(.moveToDisplay(1))
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == wide)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(backend.writes == Array(repeating: WindowWrite(id: 1, frame: wideWindow), count: 2))
+    spaces.windowSpaces[1] = 20
+    backend.flush()
+    #expect(engine.state.cell(of: 1) == wide)
+    #expect(backend.focused == [1])
   }
 }
 
@@ -1336,13 +1354,15 @@ struct SnapTests {
   }
 
   @Test("a failed move puts the opened window in the workspace of its Space")
-  func failedMove() throws {
+  func failedMove() async throws {
     let (engine, backend, spaces) = try makeTransferEngine()
+    engine.transactionStepTimeout = .milliseconds(10)
     engine.snapsToCursor = true
     spaces.windowSpaces[2] = 10
     engine.windowOpened(2, at: rightCursor)
     engine.windowAppeared(snapshot(2))
     backend.flush()
+    try await Task.sleep(for: .milliseconds(100))
     #expect(engine.state.cell(of: 2)?.workspace == "dev")
   }
 

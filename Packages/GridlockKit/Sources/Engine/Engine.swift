@@ -128,6 +128,8 @@ public final class Engine {
   private var nextTransactionID = 0
   /// How long a frame write onto another display, or one carry step, may take.
   var transactionStepTimeout = Duration.seconds(2)
+  /// The wait before a transfer that macOS has not done yet writes its frame again.
+  var transferRetryDelay = Duration.milliseconds(100)
   /// How many `send` calls run now, one inside the other.
   private var sendDepth = 0
   /// The deepest `send` nesting allowed. A reload inside a Space change nests 2 deep, so this
@@ -1061,6 +1063,10 @@ public final class Engine {
       }
       if transaction.carry?.window == id, transaction.phase == .write, actual != nil {
         navigate(transaction.id)
+      } else if transaction.carry == nil, actual != nil,
+        spaceDriver?.spaces(of: [id])[id] != participant.space
+      {
+        retryTransfer(of: id, in: transaction.id)
       } else {
         finishParticipant(id, isGone: false)
       }
@@ -1482,6 +1488,20 @@ public final class Engine {
     return true
   }
 
+  /// Writes the frame of `window` again. An app can undo the first write while its drag ends, and
+  /// macOS can report the old Space for a moment. `expire` ends the retries.
+  private func retryTransfer(of window: WindowID, in id: Int) {
+    let delay = transferRetryDelay
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard let self, self.transaction?.id == id, self.transaction?.participants[window]?.isDone == false
+      else {
+        return
+      }
+      self.write(window)
+    }
+  }
+
   /// Ends transaction `id` when it is still in `phase` after `delay`. A carry gets its mouse
   /// released first.
   private func expire(_ id: Int, phase: SpaceTransaction.Phase, after delay: Duration) {
@@ -1515,7 +1535,9 @@ public final class Engine {
     transaction?.participants[id]?.isDone = true
     transaction?.participants[id]?.hasSucceeded = hasSucceeded
     if !isGone, !hasSucceeded {
-      log("engine: \(transaction?.carry == nil ? "transfer" : "carry") of window \(id) failed")
+      log(
+        "engine: \(transaction?.carry == nil ? "transfer" : "carry") of window \(id) failed, frame "
+          + "\(placements[id].map { "\($0.expected)" } ?? "unknown")")
     }
     guard let transaction, transaction.participants.values.allSatisfy(\.isDone) else {
       return
