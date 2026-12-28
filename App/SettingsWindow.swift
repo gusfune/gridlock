@@ -328,7 +328,9 @@ private struct BehaviourTab: View {
         }
         Toggle(isOn: binding(model, \.snapsToCursor, SettingsCommand.snapsToCursor)) {
           Text("Snap mode")
-          Text("A new window opens in the cell under the mouse. Rules and blueprint slots come first.")
+          Text(
+            "A new window opens in the cell under the mouse. Rules, apps you moved, and blueprint slots come first."
+          )
         }
         Toggle(isOn: binding(model, \.isControlSocketOn, SettingsCommand.controlSocket)) {
           Text("Control socket")

@@ -383,7 +383,8 @@ struct RestoreHintTests {
     full.setups["A+B"] = SetupState(
       layoutOverrides: ["1": StoredLayout(base: "a", layout: "b")], hints: [hint(1, title: "A", order: 0)],
       activeWorkspaces: ["2", "1"],
-      appUse: ["1": AppUse(workspace: ["a": 2], cells: ["code": ["a": 1]])])
+      appUse: ["1": AppUse(workspace: ["a": 2], cells: ["code": ["a": 1]])],
+      keptCells: ["a": RestoreTarget(cell: CellRef(workspace: "1", cell: "code"), center: .zero)])
     #expect(try JSONDecoder().decode(StateFile.self, from: JSONEncoder().encode(full)) == full)
   }
 
