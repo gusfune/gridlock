@@ -61,7 +61,7 @@ make run
 1. Open Gridlock. It runs in the menu bar.
 2. Pick a layout, or "Keep my layout".
 3. Choose whether to send anonymous crash reports (off by default). See [Telemetry](#telemetry).
-4. Allow Accessibility. Screen Recording is optional (title-bar colours, tab previews, corner fill).
+4. Allow Accessibility. Screen Recording is optional (tab previews, corner fill).
 5. Click "Start using Gridlock".
 6. Fix any failed check in the Setup submenu.
 
@@ -269,7 +269,6 @@ To turn checks off from the command line, quit Gridlock, run `defaults write com
 - Windows on unvisited Spaces join on first visit.
 - Some apps confuse native tab tracking.
 - Restore matches by title. Repeated titles can land in the wrong cell.
-- Custom title bars get no button cover.
 - Native full-screen windows are not tiled.
 
 ## Develop

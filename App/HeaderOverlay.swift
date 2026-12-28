@@ -17,10 +17,6 @@ import SwiftUI
 /// onto another cell to swap the cells. A highlight panel previews the drop target, for header
 /// drags and for windows dragged by their title bar.
 ///
-/// Title-bar block (M7): a second panel per header covers the close, minimize, and zoom buttons of
-/// the active window in the window's own top colour. Hover shows a lock. A click on the lock goes
-/// nowhere else and uncovers the buttons for `unlockDuration`.
-///
 /// Empty cells (M9): a placeholder panel fills the body of an empty cell with "Drop a window here".
 /// It sits just above the desktop icons, so it never covers an app window. A click focuses the cell,
 /// so the next new window goes there.
@@ -33,18 +29,13 @@ import SwiftUI
 @MainActor
 final class HeaderOverlay {
   private static let settleDelay = Duration.milliseconds(150)
-  /// Space around the title-bar buttons that the block also covers, in points.
-  private static let blockMargin: CGFloat = 3
-  private static let unlockDuration = Duration.seconds(15)
   private static let tooltipDelay = Duration.milliseconds(500)
-  /// How often visible windows are sampled again, so corner and cover colours follow the content.
+  /// How often visible windows are sampled again, so corner colours follow the content.
   private static let resampleInterval: TimeInterval = 3
   private static let borderWidth: CGFloat = 3
   private var panels: [CellRef: PanelSet] = [:]
   private let sampler = CornerSampler()
   private let styles = HeaderStyleStore()
-  /// Windows whose title-bar buttons are uncovered, until the date.
-  private var unlocked: [WindowID: Date] = [:]
   private var resampleTimer: Timer?
   private var tooltipTask: Task<Void, Never>?
   /// Hides the tooltip when a menu opens, because the tooltip can cover the menu.
@@ -160,14 +151,8 @@ final class HeaderOverlay {
     }
   }
 
-  /// `true` when samples are needed: for the corner fill, or for the cover colour when Screen
-  /// Recording is already granted. The cover never asks for the permission.
-  private var isSampling: Bool {
-    fillsCorners || hasScreenRecordingAccess()
-  }
-
   private func resample() {
-    guard isSampling else {
+    guard fillsCorners else {
       return
     }
     for window in activeWindows.values {
@@ -230,7 +215,6 @@ final class HeaderOverlay {
     let visible = Set(headers.map(\.cell))
     for (ref, entry) in panels where !visible.contains(ref) {
       entry.panel.orderOut(nil)
-      entry.block.orderOut(nil)
       entry.fill.orderOut(nil)
       entry.placeholder.orderOut(nil)
       panels[ref] = nil
@@ -280,9 +264,6 @@ final class HeaderOverlay {
     }
     for (ref, entry) in panels {
       order(entry.panel, above: activeWindows[ref])
-      if entry.block.isVisible {
-        order(entry.block, above: activeWindows[ref])
-      }
       if entry.fill.isVisible, let window = activeWindows[ref] {
         entry.fill.order(.below, relativeTo: Int(window))
       }
@@ -306,10 +287,6 @@ final class HeaderOverlay {
       actions: actions, fadesUnfocused: styles.fadesUnfocused, hint: hint(for: header))
     entry.panel.setFrame(appKitFrame(header.frame), display: true)
     order(entry.panel, above: header.activeWindow)
-    if isSampling, let window = header.activeWindow {
-      sampler.sampleIfDue(window)
-    }
-    showBlock(entry.block, for: header)
     showFill(entry.fill, for: header)
     showPlaceholder(entry.placeholder, for: header)
   }
@@ -373,32 +350,6 @@ final class HeaderOverlay {
       onHover: { [weak self] in self?.showTooltip($0) })
     placeholder.setFrame(appKitFrame(frame), display: true)
     placeholder.orderFront(nil)
-  }
-
-  /// Covers the title-bar buttons of the active window, unless the user unlocked them.
-  private func showBlock(_ block: NSPanel, for header: Header) {
-    guard let buttons = header.titleBarButtons, let window = header.activeWindow,
-      (unlocked[window] ?? .distantPast) < Date(), let view = block.contentView as? BlockView
-    else {
-      block.orderOut(nil)
-      return
-    }
-    view.color = sampler.colors(of: window)?.topLeft.nsColor
-    view.onUnlock = { [weak self] in self?.unlock(window) }
-    let frame = buttons.insetBy(dx: -Self.blockMargin, dy: -Self.blockMargin)
-    block.setFrame(appKitFrame(frame), display: true)
-    order(block, above: window)
-  }
-
-  private func unlock(_ window: WindowID) {
-    gridlockLog("header: title-bar buttons of window \(window) unlocked")
-    unlocked[window] = Date().addingTimeInterval(TimeInterval(Self.unlockDuration.components.seconds))
-    update()
-    Task { [weak self] in
-      try? await Task.sleep(for: Self.unlockDuration)
-      self?.unlocked[window] = nil
-      self?.update()
-    }
   }
 
   private var actions: HeaderActions {
@@ -485,11 +436,6 @@ final class HeaderOverlay {
       rootView: HeaderView(
         header: nil, isRounded: isRounded, showsWindowIDs: false, style: HeaderStyle(), actions: actions))
     panel.contentView = host
-    let block = makeWindowPanel()
-    // Explicit, so the window server does not pass clicks through the transparent pixels.
-    block.ignoresMouseEvents = false
-    block.acceptsMouseMovedEvents = true
-    block.contentView = BlockView()
     let fill = makeWindowPanel()
     fill.ignoresMouseEvents = true
     let placeholder = makeWindowPanel()
@@ -500,7 +446,7 @@ final class HeaderOverlay {
         name: "", slotApps: [], cellApps: CellApps(), isRounded: isRounded, onFocus: {},
         onLaunch: { _, _ in },
         onAppAction: { _ in }, onHover: { _ in }))
-    return PanelSet(panel: panel, host: host, block: block, fill: fill, placeholder: placeholder)
+    return PanelSet(panel: panel, host: host, fill: fill, placeholder: placeholder)
   }
 
   /// Just above the desktop icons and below every app window.
@@ -590,8 +536,6 @@ final class HeaderOverlay {
 private struct PanelSet {
   let panel: NSPanel
   let host: HeaderHostingView
-  /// Covers the macOS title-bar buttons.
-  let block: NSPanel
   /// Fills the corner cut-outs behind the active window.
   let fill: NSPanel
   /// The empty-cell state in the body of an empty cell.
@@ -608,114 +552,6 @@ private func appKitFrame(_ frame: CGRect) -> CGRect {
 final class HeaderHostingView: NSHostingView<HeaderView> {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
     true
-  }
-}
-
-/// Covers the macOS title-bar buttons in the window's top colour (PLAN.md "Title-bar buttons").
-///
-/// Hover shows a lock. A click never reaches the buttons below; it calls `onUnlock`, which uncovers
-/// them for a while. A background app gets no cursor rects, so hover comes from a tracking area that
-/// is active always. Keyboard shortcuts such as Cmd-W still reach the app.
-final class BlockView: NSView {
-  /// The sampled title-bar colour, or `nil` for the window background colour.
-  var color: NSColor? {
-    didSet {
-      if color != oldValue {
-        needsDisplay = true
-      }
-    }
-  }
-  var onUnlock: (() -> Void)?
-  private var isHovering = false {
-    didSet { needsDisplay = true }
-  }
-
-  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-    true
-  }
-
-  override func updateTrackingAreas() {
-    super.updateTrackingAreas()
-    for area in trackingAreas {
-      removeTrackingArea(area)
-    }
-    addTrackingArea(
-      NSTrackingArea(
-        rect: .zero,
-        options: [.cursorUpdate, .mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-        owner: self))
-  }
-
-  override func cursorUpdate(with event: NSEvent) {
-    NSCursor.operationNotAllowed.set()
-  }
-
-  override func mouseEntered(with event: NSEvent) {
-    isHovering = true
-    NSCursor.operationNotAllowed.set()
-  }
-
-  // The app under the cover resets the cursor as the mouse moves, so the cover sets it again.
-  override func mouseMoved(with event: NSEvent) {
-    NSCursor.operationNotAllowed.set()
-  }
-
-  override func mouseExited(with event: NSEvent) {
-    isHovering = false
-    NSCursor.arrow.set()
-  }
-
-  // The click stops here, so it never reaches the button under the panel.
-  override func mouseDown(with event: NSEvent) {}
-
-  override func mouseUp(with event: NSEvent) {
-    isHovering = false
-    NSCursor.arrow.set()
-    onUnlock?()
-  }
-
-  override func draw(_ dirtyRect: NSRect) {
-    let fill = (color ?? .windowBackgroundColor).withAlphaComponent(0.97)
-    fill.setFill()
-    NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
-    guard isHovering,
-      let lock = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: bounds.height * 0.5, weight: .semibold))
-    else {
-      return
-    }
-    // Light text on a dark title bar, dark text on a light one.
-    let brightness =
-      fill.usingColorSpace(.sRGB).map {
-        0.299 * $0.redComponent + 0.587 * $0.greenComponent + 0.114 * $0.blueComponent
-      } ?? 1
-    let tinted = NSImage(size: lock.size, flipped: false) { rect in
-      lock.draw(in: rect)
-      (brightness < 0.5 ? NSColor.white : NSColor.black).withAlphaComponent(0.75).set()
-      rect.fill(using: .sourceAtop)
-      return true
-    }
-    tinted.draw(
-      in: CGRect(
-        x: bounds.midX - lock.size.width / 2, y: bounds.midY - lock.size.height / 2,
-        width: lock.size.width, height: lock.size.height))
-  }
-
-  override func isAccessibilityElement() -> Bool {
-    true
-  }
-
-  override func accessibilityRole() -> NSAccessibility.Role? {
-    .button
-  }
-
-  override func accessibilityLabel() -> String? {
-    "Unlock title-bar buttons for 15 seconds"
-  }
-
-  override func accessibilityPerformPress() -> Bool {
-    onUnlock?()
-    return true
   }
 }
 
@@ -1090,7 +926,7 @@ private struct ShimmerFill<S: Shape>: View {
 }
 
 /// Lets Gridlock set the cursor while another app is active. Without it, macOS ignores
-/// `NSCursor.set()` from a background app, so the cursors of the covers and headers never show.
+/// `NSCursor.set()` from a background app, so the cursors of the headers never show.
 ///
 /// This uses the private CoreGraphics call `CGSSetConnectionProperty` with the
 /// "SetsCursorInBackground" key. It is looked up at run time, so a macOS without it only loses the

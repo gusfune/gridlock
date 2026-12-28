@@ -273,7 +273,6 @@ public final class Engine {
         cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
         isOverflowing: active.map { overflows[$0] != nil } ?? false,
-        titleBarButtons: active.flatMap(buttonFrame),
         windowFrame: active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
         isFixedLayout: workspace.isFixedLayout,
@@ -339,7 +338,6 @@ public final class Engine {
         return
       }
       self.titleBarButtons[id] = offset
-      self.onChange?()
     }
   }
 
@@ -1099,8 +1097,8 @@ public final class Engine {
       } else if hideRecords.removeValue(forKey: id) != nil {
         saveHideRecords()
       }
-      if !placement.isParked, inFlight[id, default: 0] == 0, titleBarButtons[id] ?? nil != nil {
-        // The window sits still now, so its title-bar block can show at the new frame.
+      if !placement.isParked, inFlight[id, default: 0] == 0 {
+        // The window sits still now, so its focus border and corner fill can show at the new frame.
         onChange?()
       }
     }

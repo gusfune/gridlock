@@ -23,9 +23,6 @@ public struct Header: Sendable, Equatable {
   public let isFocused: Bool
   /// `true` when the active window is bigger than its cell (PLAN.md "Min-size conflicts").
   public let isOverflowing: Bool
-  /// The close, minimize, and zoom buttons of the active window in AX space, while the window
-  /// sits still in its cell. `nil` when the window has none or is moving.
-  public let titleBarButtons: CGRect?
   /// The frame of the active window in AX space, while the window sits still in its cell. `nil`
   /// when the window is moving or parked.
   public let windowFrame: CGRect?

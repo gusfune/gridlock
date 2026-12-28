@@ -572,43 +572,6 @@ private struct Fixture {
     return isFrontmost ? .pass : .fail("\(frontmost) is frontmost after the tab click, not TextEdit")
   }
 
-  /// A panel covers the TextEdit title-bar buttons: a click on zoom does not change the frame, and
-  /// the panel follows the window back after a workspace switch.
-  func titleBarBlock() -> Outcome {
-    guard let gridlock = gridlockApp(), let id = activeWindow(of: "1/main"),
-      let window = windows(of: textEdit).first(where: { $0.windowID == id })
-    else {
-      return .fail("Gridlock is not running or main is empty")
-    }
-    let covering = { () -> CGRect? in
-      guard let button = window.element(for: kAXZoomButtonAttribute)?.frame else {
-        return nil
-      }
-      let stack = windowStack()
-      let panel = stack.firstIndex {
-        $0.pid == gridlock.processIdentifier && $0.bounds.contains(button) && $0.bounds.height < 60
-      }
-      let below = stack.firstIndex { $0.id == id }
-      return panel.flatMap { panel in below.map { panel < $0 ? button : nil } } ?? nil
-    }
-    guard waitFor({ covering() != nil }), let button = covering() else {
-      return .fail("no panel over the buttons of window \(id)")
-    }
-    click(at: CGPoint(x: button.midX, y: button.midY))
-    let start = Date()
-    while Date().timeIntervalSince(start) < 1.5 {
-      guard isClose(window.frame, main) else {
-        return .fail("the zoom click changed the frame to \(describe(window.frame))")
-      }
-      pause(0.05)
-    }
-    send("workspace:2")
-    pause(1)
-    send("workspace:1")
-    return waitFor({ covering() != nil })
-      ? .pass : .fail("no panel over the buttons after a workspace switch")
-  }
-
   /// The header minimize button shows the next tab; the zoom button zooms the cell and back.
   func headerWindowButtons() -> Outcome {
     guard let before = activeWindow(of: "1/main") else {
@@ -936,7 +899,6 @@ private func run() throws -> Bool {
   let checks: [(String, () -> Outcome)] = [
     ("placement at start", fixture.placementAtStart),
     ("header panel, tabs, and tab click", fixture.header),
-    ("title-bar buttons are blocked", fixture.titleBarBlock),
     ("header minimize and zoom buttons", fixture.headerWindowButtons),
     ("snap-back after an app move", fixture.snapBack),
     ("drag waits for mouse up", fixture.dragWaitsForMouseUp),

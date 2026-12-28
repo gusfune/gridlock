@@ -392,7 +392,8 @@ struct EngineTests {
     #expect(header.tabs.map(\.title) == ["main.swift", "w2"])
     #expect(header.activeWindow == 2 && header.isFocused && !header.isOverflowing)
     #expect(header.frame == CGRect(x: 8, y: 8, width: 488, height: 24))
-    #expect(changes == 4)
+    // Start, two new windows, two settled frames, and the title.
+    #expect(changes == 6)
     engine.setSuspended("main", true)
     #expect(engine.headers.isEmpty)
   }
@@ -564,31 +565,24 @@ struct EngineTests {
     #expect(engine.managedWindow(7)?.pid == 100)
   }
 
-  @Test("the title-bar block follows the active window and hides while it moves or is parked")
-  func titleBarBlock() throws {
+  @Test("a header reports its window frame, except while the window moves or is parked")
+  func settledWindowFrame() throws {
     let (engine, backend) = try makeEngine()
-    let offset = CGRect(x: 8, y: 6, width: 52, height: 14)
-    backend.buttons = [1: offset, 2: offset]
     engine.start()
     engine.windowAppeared(snapshot(1))
     engine.windowAppeared(snapshot(2, app: "com.tinyspeck.slackmacgap"))
-    engine.windowAppeared(snapshot(3))
     backend.flush()
-    let block = { (ref: CellRef) in engine.headers.first { $0.cell == ref }?.titleBarButtons }
-    #expect(block(chat) == offset.offsetBy(dx: chatWindow.minX, dy: chatWindow.minY))
-    // Window 3 is the active tab of code and has no buttons.
-    #expect(block(code) == nil)
-    engine.send(.selectTab(code, index: 0))
-    backend.flush()
-    #expect(block(code) == offset.offsetBy(dx: codeWindow.minX, dy: codeWindow.minY))
-    // A write in flight hides the block until the app answers.
+    let frame = { (ref: CellRef) in engine.headers.first { $0.cell == ref }?.windowFrame }
+    #expect(frame(chat) == chatWindow)
     engine.send(.swapCells(code, to: chat))
-    #expect(block(code) == nil)
+    #expect(frame(chat) == nil)
+    var reported: CGRect?
+    engine.onChange = { reported = frame(chat) }
     backend.flush()
-    #expect(block(chat) == offset.offsetBy(dx: chatWindow.minX, dy: chatWindow.minY))
+    #expect(reported == chatWindow)
     engine.send(.activateWorkspace("mail"))
     backend.flush()
-    #expect(engine.headers.allSatisfy { $0.titleBarButtons == nil })
+    #expect(engine.headers.allSatisfy { $0.windowFrame == nil })
   }
 
   @Test("a floated window is not snapped back, and comes back when toggled again")
@@ -884,6 +878,7 @@ private final class FakeSpaces: SpaceDriver {
   var windowSpaces: [WindowID: SpaceID] = [:]
   var shows: [Request] = []
   var carries: [Request] = []
+  var grabs: [CGPoint] = []
   var cancels = 0
   private var completions: [@MainActor @Sendable () -> Void] = []
 
@@ -908,6 +903,7 @@ private final class FakeSpaces: SpaceDriver {
     completion: @escaping @MainActor @Sendable () -> Void
   ) {
     carries.append(Request(display: display, index: index))
+    grabs.append(grab)
     completions.append(completion)
   }
 
@@ -1094,6 +1090,17 @@ struct SpacesEngineTests {
     #expect(engine.state.cell(of: 1) == CellRef(workspace: "mail", cell: "inbox"))
     #expect(backend.writes == [WindowWrite(id: 1, frame: CGRect(x: 8, y: 32, width: 984, height: 560))])
     #expect(backend.focused == [1])
+  }
+
+  @Test("a carry grabs the title bar just right of the window buttons")
+  func carryGrab() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    backend.buttons = [2: CGRect(x: 8, y: 6, width: 52, height: 14)]
+    spaces.windowSpaces[2] = 10
+    engine.windowAppeared(snapshot(2))
+    backend.flush()
+    engine.send(.moveToWorkspace("mail"))
+    #expect(spaces.grabs == [CGPoint(x: codeWindow.minX + 68, y: codeWindow.minY + 13)])
   }
 
   @Test("a failed carry keeps the window in its cell and does not focus it")
