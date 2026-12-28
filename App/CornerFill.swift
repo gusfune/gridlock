@@ -17,10 +17,6 @@ struct RGBA: Sendable, Equatable {
   var color: Color {
     Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
   }
-
-  var nsColor: NSColor {
-    NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
-  }
 }
 
 /// The colours just inside the four corners of a window.

@@ -9,6 +9,13 @@ public func onscreenWindowIDs() -> Set<CGWindowID> {
   Set(windowInfo(options: [.optionOnScreenOnly, .excludeDesktopElements], relativeTo: kCGNullWindowID))
 }
 
+/// Returns the IDs of all normal-layer onscreen windows, front to back.
+public func frontToBackWindows() -> [CGWindowID] {
+  windowInfo(
+    options: [.optionOnScreenOnly, .excludeDesktopElements], relativeTo: kCGNullWindowID,
+    normalLayerOnly: true)
+}
+
 /// Returns the IDs of the normal-layer onscreen windows above `id`, front to back.
 ///
 /// The last element is the window directly above `id`. System windows on other layers
@@ -38,6 +45,11 @@ public func windowExists(_ id: CGWindowID) -> Bool {
 public func isAboveNormalLayer(_ id: CGWindowID) -> Bool {
   let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] ?? []
   return list.contains { ($0[kCGWindowLayer as String] as? Int ?? 0) > 0 }
+}
+
+/// Returns the highest window ID that the window server knows, onscreen or not.
+public func highestWindowID() -> CGWindowID {
+  windowInfo(options: .optionAll, relativeTo: kCGNullWindowID).max() ?? kCGNullWindowID
 }
 
 private func windowInfo(

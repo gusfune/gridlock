@@ -260,6 +260,31 @@ final class AppController: NSObject {
     }
     engine.setLicensedDisplays(licensedDisplays(displays)) {}
     engine.restoreHint = { [store] in store.takeHint(for: $0, order: $1) }
+    engine.onWindowOpened = { [store, weak engine] bundleID, cell in
+      let workspace = engine?.state.workspaces.first { $0.name == cell.workspace }
+      store.recordUse(bundleID: bundleID, cell: cell, cellIDs: workspace?.layout.cellIDs ?? [])
+    }
+    overlay.cellApps = { [weak self, weak engine] cell in
+      guard let self else {
+        return CellApps()
+      }
+      let slots = engine?.state.workspaces.first { $0.name == cell.workspace }?.slots[cell.cell] ?? []
+      let use = self.store.appUse(of: cell.workspace)
+      return CellApps(
+        pinned: use.pinned[cell.cell] ?? [],
+        recent: self.store.recentApps(in: cell, excluding: Set(slots)).filter(self.isManaged),
+        hasHidden: use.hidden[cell.cell] != nil)
+    }
+    overlay.onAppAction = { [store] action, cell in
+      store.updateUse(of: cell.workspace) { use in
+        switch action {
+        case .pin(let bundleID): use.pin(bundleID, in: cell.cell)
+        case .unpin(let bundleID): use.unpin(bundleID, in: cell.cell)
+        case .hide(let bundleID): use.hide(bundleID, in: cell.cell)
+        case .resetHidden: use.resetHidden(in: cell.cell)
+        }
+      }
+    }
     engine.spaceDriver = spaceControl
     logSpaceScopedRules(config)
     // AX lists only the windows of the shown Spaces, so a Space's windows join on its first visit.
@@ -276,6 +301,7 @@ final class AppController: NSObject {
     overlay.isRounded = config.roundedCorners
     overlay.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
+    engine.snapsToCursor = config.snapsToCursor
     overlay.showsWindowIDs = UserDefaults.standard.bool(forKey: Self.debugKey)
     overlay.showsFocusBorder = UserDefaults.standard.bool(forKey: Self.focusBorderKey)
     overlay.showsTabPreviews = Self.showsTabPreviews
@@ -408,6 +434,7 @@ final class AppController: NSObject {
     overlay?.isRounded = config.roundedCorners
     overlay?.fillsCorners = config.cornerFill
     engine.splitsBrowserTabs = config.splitBrowserTabs
+    engine.snapsToCursor = config.snapsToCursor
     logSpaceScopedRules(config)
     engine.send(.reconfigure(config.settings, workspaces: plan.workspaces, rules: config.rules))
     startHotkeys(config.keymap, engine: engine)
@@ -870,7 +897,7 @@ final class AppController: NSObject {
           ratio.indentationLevel = 1
           items.append(ratio)
         }
-        let fixed = withSymbol(item("Fixed layout", #selector(toggleFixedLayout(_:))), "lock.rectangle")
+        let fixed = withSymbol(item("Fixed grid", #selector(toggleFixedLayout(_:))), "lock.rectangle")
         fixed.representedObject = workspace.name
         fixed.state = workspace.isFixedLayout ? .on : .off
         fixed.toolTip = "Keeps the cells of this workspace. New windows join the focused cell as tabs."
@@ -942,6 +969,11 @@ final class AppController: NSObject {
         "Browser Tabs", "safari",
         "A split moves only the active browser tab. Off: a split moves the whole window.",
         values.splitsBrowserTabs, SettingsCommand.splitsBrowserTabs
+      ),
+      (
+        "Snap Mode", "cursorarrow.rays",
+        "A new window opens in the cell under the mouse. Rules and blueprint slots come first.",
+        values.snapsToCursor, SettingsCommand.snapsToCursor
       ),
       (
         "Control Socket", "point.3.connected.trianglepath.dotted",
@@ -1028,7 +1060,7 @@ final class AppController: NSObject {
     return withSymbol(parent, "rectangle.split.2x1")
   }
 
-  /// "Fixed layout": turns the fixed layout of the workspace in `representedObject` on or off.
+  /// "Fixed grid": turns the fixed grid of the workspace in `representedObject` on or off.
   @objc private func toggleFixedLayout(_ sender: NSMenuItem) {
     guard let workspace = sender.representedObject as? String else {
       return
@@ -1097,7 +1129,7 @@ final class AppController: NSObject {
       isRounded: applied.roundedCorners, fillsCorners: applied.cornerFill,
       hasRandomTints: overlay?.hasRandomTints ?? false,
       fadesUnfocusedTints: overlay?.fadesUnfocusedTints ?? false,
-      splitsBrowserTabs: applied.splitBrowserTabs,
+      splitsBrowserTabs: applied.splitBrowserTabs, snapsToCursor: applied.snapsToCursor,
       showsWindowIDs: UserDefaults.standard.bool(forKey: Self.debugKey),
       showsFocusBorder: UserDefaults.standard.bool(forKey: Self.focusBorderKey),
       showsTabPreviews: Self.showsTabPreviews,
@@ -1136,6 +1168,8 @@ final class AppController: NSObject {
       setConfigKey("corner-fill", to: "\(isOn)")
     case .splitsBrowserTabs(let isOn):
       setConfigKey("split-browser-tabs", to: "\(isOn)")
+    case .snapsToCursor(let isOn):
+      setConfigKey("snap-to-cursor", to: "\(isOn)")
     case .manages(let bundleID, let isOn):
       setManaged(bundleID, isOn: isOn)
     case .randomTints(let isOn):

@@ -51,6 +51,8 @@ public struct Config: Sendable, Equatable {
   public let cornerFill: Bool
   /// `true` makes a split of a browser window with more than one tab move only the active tab.
   public let splitBrowserTabs: Bool
+  /// `true` opens a new window in the cell under the mouse cursor, with no split.
+  public let snapsToCursor: Bool
   /// The `[[blueprint]]` tables in file order, then the built-in blueprints they do not replace.
   public let blueprints: [Blueprint]
 
@@ -105,6 +107,7 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
   let roundedCorners = try top.bool("rounded-corners") ?? true
   let cornerFill = try top.bool("corner-fill") ?? false
   let splitBrowserTabs = try top.bool("split-browser-tabs") ?? true
+  let snapsToCursor = try top.bool("snap-to-cursor") ?? false
   let layout = try top.layout("layout") ?? defaultLayout
   let perDisplay = try top.integer("workspaces-per-display", default: 3, range: 1...9)
   let modeText = try top.string("workspaces") ?? WorkspacesMode.spaces.rawValue
@@ -168,7 +171,7 @@ public func parseConfig(_ text: String) throws(ConfigError) -> Config {
     keyOverrides: keys,
     managedApps: managedApps, ignoredApps: ignoredApps, roundedCorners: roundedCorners,
     cornerFill: cornerFill,
-    splitBrowserTabs: splitBrowserTabs, blueprints: blueprints
+    splitBrowserTabs: splitBrowserTabs, snapsToCursor: snapsToCursor, blueprints: blueprints
   )
 }
 

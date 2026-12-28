@@ -249,8 +249,7 @@ extension State {
       scratchpad.append(info.id)
       return []
     }
-    let explicit =
-      hinted ?? rule.flatMap { ruleCell($0, scope: scope) } ?? slotCell(for: info.bundleID, scope: scope)
+    let explicit = hinted ?? homeCell(for: info, scope: scope)
     let base = scope.map { scope in focus.flatMap { $0.workspace == scope ? $0 : nil } ?? entryCell(of: scope)
     }
     let fallback = explicit == nil ? (base ?? focus).map { cellForNewWindow($0) } : nil
@@ -361,10 +360,10 @@ extension State {
     return swapCells(source, target)
   }
 
-  /// Both cells must be on active workspaces, so a drop never moves a window to a hidden workspace.
+  /// The target must be on an active workspace, so a window never moves to a hidden workspace.
   fileprivate mutating func assign(_ window: WindowID, to target: CellRef) -> [WindowID] {
     guard let source = cell(of: window), source != target, existing(target) != nil,
-      isActive(source.workspace), isActive(target.workspace)
+      isActive(target.workspace)
     else {
       return []
     }
@@ -807,7 +806,9 @@ extension State {
     let oldCenters = old.layout.cellIDs.reduce(into: [CellID: CGPoint]()) { centers, id in
       centers[id] = relativeCenter(of: CellRef(workspace: name, cell: id))
     }
-    var fresh = Workspace(name: name, display: old.home, layout: layout, slots: slots)
+    var fresh = Workspace(
+      name: name, display: old.home, layout: layout, slots: slots,
+      isFixedLayout: old.isFixedLayout)
     fresh.display = old.display
     workspaces[index] = fresh
     for id in old.layout.cellIDs {
@@ -891,6 +892,13 @@ extension State {
   }
 
   /// Returns `ref` when that cell exists.
+  /// The cell that a rule, else a blueprint slot, gives to the app of `info`. With a `scope`, only
+  /// that workspace.
+  public func homeCell(for info: WindowInfo, scope: String?) -> CellRef? {
+    matchRule(rules, bundleID: info.bundleID, title: info.title).flatMap { ruleCell($0, scope: scope) }
+      ?? slotCell(for: info.bundleID, scope: scope)
+  }
+
   private func existing(_ ref: CellRef) -> CellRef? {
     contents(of: ref) == nil ? nil : ref
   }

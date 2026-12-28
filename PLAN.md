@@ -231,18 +231,11 @@ The first table (Omarchy vocabulary, `alt` as Super) was replaced because `alt` 
 
 ## Title-bar buttons
 
-The macOS close, minimize, and zoom buttons conflict with the tiling model. Minimize takes a window out of its cell, and zoom and full screen fight the cell frame. Gridlock replaces them in two steps.
+Gridlock draws its own close, minimize, and zoom controls in the cell header (M8). Close sends `AXPress` to the AX close button. Minimize hides the window as an inactive tab. Zoom maps to the Gridlock zoom expansion.
 
-M7, block:
+The macOS buttons stay visible and usable. The M7 panel that covered them was removed in December 2026, because it is no longer needed. The M7 notes below are history. The engine still reads the button frames: "Send to workspace" grabs the title bar next to them.
 
-- For each managed window that has the buttons, Gridlock shows a small panel over the button group. The panel takes the clicks, so the buttons under it do nothing, and the pointer over it is `NSCursor.operationNotAllowed`.
-- The panel position comes from the AX button attributes (`kAXCloseButtonAttribute`, `kAXMinimizeButtonAttribute`, `kAXZoomButtonAttribute`): the union of their frames, plus a few points of margin. A window without these attributes gets no panel. This covers apps that draw their own title bar.
-- The panels use the header machinery: one non-activating panel per visible window, ordered above its window, moved with the window, and hidden while the window is parked, floating, or in native full screen.
-- A non-activating panel of a background app gets no cursor rects, so the cursor change uses an `NSTrackingArea` with `.cursorUpdate` and `.activeAlways`.
-- Not blocked: keyboard shortcuts (`cmd+W`, `cmd+M`, `ctrl+cmd+F`) and the Window menu. The engine already handles a window that closes. A window minimized from the keyboard stays the open M5 gap (`wasMinimizedByUser`).
-- Tests: the end-to-end fixture checks that a click on the TextEdit zoom button leaves the window frame unchanged, and that the panel is over the button group after a move and after a workspace switch.
-
-M8, replace: Gridlock draws its own close, minimize, and zoom controls, probably in the cell header next to the tabs. Close sends `AXPress` to the AX close button. Minimize hides the window as an inactive tab. Zoom maps to the Gridlock zoom expansion. The M7 block panel stays over the macOS buttons.
+A window minimized with the macOS button or `cmd+M` stays the open M5 gap (`wasMinimizedByUser`).
 
 ## Milestones
 

@@ -83,7 +83,7 @@ private let permissionItems = [
   PermissionItem(
     id: "screen-recording", symbol: "rectangle.dashed.badge.record", title: "Screen Recording",
     reason:
-      "Optional. Gridlock samples title-bar colours for the window button cover and the corner fill. "
+      "Optional. Gridlock samples window colours for the corner fill. "
       + "It records nothing. Restart Gridlock after you allow it.",
     isRequired: false, isGranted: { hasScreenRecordingAccess() },
     request: {

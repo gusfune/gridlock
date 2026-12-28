@@ -27,7 +27,7 @@ OmniWM is GPL-2.0-only [^1^]. Gridlock has no license file yet. Do not copy Omni
 | Workspace bar | Notch-aware floating island | Menu bar sections per display |
 | IPC | `omniwmctl`, NDJSON over a local socket, query and subscribe, off by default | One-way `com.duckrubberduck.gridlock.command` distributed notification |
 | Hyper key | One key or mouse button acts as Ctrl-Opt-Shift-Cmd | None |
-| Extras | Quake terminal (libghostty), Hidden Bar, system stats, Menu Anywhere, Keep Awake | Browser tab split, minimum-size alert, title-bar button cover |
+| Extras | Quake terminal (libghostty), Hidden Bar, system stats, Menu Anywhere, Keep Awake | Browser tab split, minimum-size alert |
 | Permissions | Accessibility, Input Monitoring, Screen Recording optional | Accessibility, Screen Recording optional |
 | Config | `settings.toml`, live reload, Nix Home Manager module | `gridlock.toml`, live reload, `state.json` |
 | Restore | Dwindle tree and tab groups; scratchpads not persisted [^2^] | Per-setup layouts and window cells, crash recovery |

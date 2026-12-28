@@ -162,6 +162,10 @@ public final class AXWindowBackend: WindowBackend {
   public func isOnscreen(_ window: WindowID) -> Bool {
     onscreenWindowIDs().contains(window)
   }
+
+  public func windowOrder() -> [WindowID] {
+    frontToBackWindows()
+  }
 }
 
 extension AXElement {
