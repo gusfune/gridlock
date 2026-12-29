@@ -248,6 +248,7 @@ To turn reports off from the command line, quit Gridlock, run `defaults write co
 
 Official releases update through [Sparkle](https://sparkle-project.org) from the GitHub releases of this repo. On the second launch, Gridlock asks whether to check automatically. Change the answer in Settings > Behaviour, or use "Check for Updates…" in the menu.
 
+- Changes per version: [CHANGELOG.md](CHANGELOG.md).
 - A check asks GitHub for `appcast.xml` once a day. GitHub sees your IP address and the Gridlock version. Nothing else is sent.
 - Gridlock asks before it installs an update. The install quits Gridlock, which gives back hidden windows first.
 - Each update has an EdDSA signature and the same Developer ID signature, so the Accessibility grant stays.
