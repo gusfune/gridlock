@@ -674,6 +674,44 @@ private struct Fixture {
     return .pass
   }
 
+  /// Drags the gap between the cells to the left and back. The windows follow before mouse up.
+  func dividerDrag() -> Outcome {
+    let all = windows(of: textEdit)
+    guard let inMain = dumpState()["1/main"]?.first, let inSide = dumpState()["1/side"]?.first,
+      let mainWindow = all.first(where: { $0.windowID == inMain }),
+      let sideWindow = all.first(where: { $0.windowID == inSide })
+    else {
+      return .fail("expected one TextEdit window per cell: \(dumpState())")
+    }
+    let distance: CGFloat = 80
+    let start = CGPoint(x: (main.maxX + side.minX) / 2, y: main.midY)
+    let end = CGPoint(x: start.x - distance, y: start.y)
+    let smallMain = CGRect(x: main.minX, y: main.minY, width: main.width - distance, height: main.height)
+    let bigSide = CGRect(
+      x: side.minX - distance, y: side.minY, width: side.width + distance, height: side.height)
+    let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+
+    var isLive = false
+    drag(from: start, to: end) {
+      isLive = !isClose(mainWindow.frame, main) && !isClose(sideWindow.frame, side)
+    }
+    guard isLive else {
+      return .fail("the windows did not follow the drag: \(all.map { describe($0.frame) })")
+    }
+    guard waitFor({ isClose(mainWindow.frame, smallMain) && isClose(sideWindow.frame, bigSide) }) else {
+      return .fail("divider drag gave \(all.map { describe($0.frame) })")
+    }
+    let after = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    guard after == frontmost else {
+      return .fail("\(after ?? "none") is frontmost after the drag, not \(frontmost ?? "none")")
+    }
+    drag(from: end, to: start)
+    guard waitFor({ isClose(mainWindow.frame, main) && isClose(sideWindow.frame, side) }) else {
+      return .fail("the drag back gave \(all.map { describe($0.frame) })")
+    }
+    return .pass
+  }
+
   /// `move:right`, then `focus:left` and zoom on and off.
   func commands() -> Outcome {
     let all = windows(of: textEdit)
@@ -905,6 +943,7 @@ private func run() throws -> Bool {
     ("move, focus, zoom commands", fixture.commands),
     ("hotkeys", fixture.hotkeys),
     ("mouse drops: window, tab, header", fixture.mouseDrops),
+    ("divider drag", fixture.dividerDrag),
     ("Space switch suspends and reconciles", fixture.spaceSwitch),
     ("window close leaves the state", fixture.windowClose),
     ("native tab takes the slot", fixture.nativeTab),

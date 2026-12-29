@@ -246,8 +246,12 @@ final class AppController: NSObject {
       self?.isManaged($0) ?? false
     }
     let overlay = HeaderOverlay(engine: engine)
-    engine.onChange = { [weak self, weak overlay] in
+    engine.onChange = { [weak self, weak overlay, weak engine] in
       overlay?.update()
+      // Each mouse step of a divider drag comes here. `resizeEnded` saves once.
+      guard engine?.isResizing != true else {
+        return
+      }
       self?.saveState()
       self?.broadcastState()
     }

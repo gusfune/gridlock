@@ -92,6 +92,11 @@ public final class Engine {
   public private(set) var dropTarget: CellRef?
   /// What the user drags now: a window or a header. `nil` when no drag is in progress.
   public private(set) var dropItem: DragItem?
+  /// `true` while the user drags a divider.
+  public private(set) var isResizing = false
+  /// Windows that owe a write: one that waited for the write before it, or a size that the app did
+  /// not accept during a resize or a pause.
+  private var unsettled: Set<WindowID> = []
   /// Displays that show another native desktop (PLAN.md "Native Spaces").
   private var suspended: Set<DisplayID> = []
   /// Displays that show another macOS Space. Gridlock pauses them.
@@ -308,7 +313,7 @@ public final class Engine {
         cell: ref, name: workspace.layout.name(of: ref.cell) ?? ref.cell, frame: frame, tabs: tabs,
         activeIndex: contents.activeIndex, isFocused: state.focus == ref,
         isOverflowing: active.map { overflows[$0] != nil } ?? false,
-        windowFrame: active.flatMap(settledFrame),
+        windowFrame: isResizing ? nil : active.flatMap(settledFrame),
         hasTabs: workspace.tabbedCells.contains(ref.cell),
         isFixedLayout: workspace.isFixedLayout,
         isRemovable: contents.windows.isEmpty && workspace.cells.count > 1,
@@ -316,6 +321,45 @@ public final class Engine {
         bodyFrame: active == nil ? visible[ref]?.window : nil,
         slotApps: workspace.slots[ref.cell] ?? [])
     }
+  }
+
+  /// The dividers the user can drag, on displays that are not suspended.
+  public var dividers: [DividerID: CellDivider] {
+    guard isManaging else {
+      return [:]
+    }
+    return visibleDividers(of: state).filter { !isSuspended(workspace: $0.key.workspace) }
+  }
+
+  /// Moves the centre of a divider to `position` on its axis, in AX coordinates. Call `resizeEnded`
+  /// at mouse up.
+  public func resize(_ id: DividerID, to position: CGFloat) {
+    guard dividers[id] != nil else {
+      return
+    }
+    isResizing = true
+    send(.moveDivider(id, to: Double(position)))
+  }
+
+  /// Ends a divider drag and settles the windows that did not accept their size.
+  public func resizeEnded() {
+    guard isResizing else {
+      return
+    }
+    isResizing = false
+    settle()
+    onChange?()
+  }
+
+  private func settle() {
+    for id in unsettled where inFlight[id, default: 0] == 0 && isWritable(id) {
+      write(id)
+    }
+  }
+
+  /// `isEligible` does not check for a pause in parked mode.
+  private func isWritable(_ id: WindowID) -> Bool {
+    isManaging && isEligible(id) && !isSuspended(window: id)
   }
 
   /// Applies `blueprint` to `workspace`: the layout and slots replace the current ones, and the
@@ -754,6 +798,10 @@ public final class Engine {
   ///   - report: The current frame.
   ///   - cursor: The cursor in AX coordinates while the left mouse button is down, else `nil`.
   public func windowMoved(_ id: WindowID, report: FrameReport, cursor: CGPoint?) {
+    // A late resize event during a divider drag is not a drag of the window.
+    guard !isResizing || cursor == nil else {
+      return
+    }
     guard let placement = placements[id], inFlight[id, default: 0] == 0, !isSuspended(window: id),
       isEligible(id)
     else {
@@ -816,6 +864,7 @@ public final class Engine {
       return
     }
     suspended.remove(display)
+    settle()
     for id in placements.keys where self.display(of: id) == display {
       backend.readFrame(of: id) { [weak self] report in
         guard let self, let report else {
@@ -1082,10 +1131,16 @@ public final class Engine {
   }
 
   /// Writes the current placement of `id`. A known overflow for this cell size is used at once.
+  /// During a resize, a window has one write in flight at most, so a slow app gets only the last frame.
   private func write(_ id: WindowID) {
     guard var placement = placements[id] else {
       return
     }
+    if isResizing, !placement.isParked, inFlight[id, default: 0] > 0, transaction?.holds(id) != true {
+      unsettled.insert(id)
+      return
+    }
+    unsettled.remove(id)
     let requested = placement.requested
     var target = requested
     if let overflow = overflows[id], overflow.cell == requested.size {
@@ -1118,13 +1173,27 @@ public final class Engine {
       }
       return
     }
-    guard var placement = placements[id], placement.requested == requested, let actual, isEligible(id) else {
+    if inFlight[id] == 0, unsettled.contains(id) {
+      if isWritable(id) {
+        write(id)
+      }
+      return
+    }
+    guard isManaging, var placement = placements[id], placement.requested == requested, let actual,
+      isEligible(id)
+    else {
       // A newer placement replaced this one, the window is gone and the destroy path cleans up, or
       // the window left the shown Space.
       return
     }
     let isTooBig = actual.width > requested.width + 1 || actual.height > requested.height + 1
     switch placement.attempt {
+    case .first where isTooBig && !placement.isParked && (isResizing || !isWritable(id)),
+      .retry where isTooBig && !placement.isParked && (isResizing || !isWritable(id)):
+      placement.expected = actual
+      placement.attempt = .first
+      placements[id] = placement
+      unsettled.insert(id)
     case .first where isTooBig:
       placement.attempt = .retry
       placements[id] = placement
@@ -1162,6 +1231,8 @@ public final class Engine {
   /// `Restore all windows`. A window that does not answer keeps its record for startup recovery.
   public func restoreAll(completion: @escaping @MainActor () -> Void) {
     isManaging = false
+    isResizing = false
+    unsettled = []
     tabSplit = nil
     dragged = [:]
     dropItem = nil
@@ -1201,6 +1272,7 @@ public final class Engine {
       placements[id] = nil
       overflows[id] = nil
       dragged[id] = nil
+      unsettled.remove(id)
     }
     for id in targets {
       dispatch(.windowGone(id))
@@ -1314,6 +1386,7 @@ public final class Engine {
     infos[id] = nil
     placements[id] = nil
     overflows[id] = nil
+    unsettled.remove(id)
     titleBarButtons[id] = nil
     dragged[id] = nil
     observedSpaces[id] = nil
@@ -1738,7 +1811,8 @@ extension Event {
     switch self {
     case .windowAppeared, .windowGone, .windowFocused, .showTab, .windowReplaced, .displaysChanged,
       .reconfigure,
-      .setRatios, .setFixedLayout, .fitCell, .removeEmptyCells, .pruneEmptyCells, .spacesObserved:
+      .setRatios, .setFixedLayout, .fitCell, .moveDivider, .removeEmptyCells, .pruneEmptyCells,
+      .spacesObserved:
       false
     // A floated window keeps focus. A window put back is the active tab and has focus already.
     case .toggleFloat:

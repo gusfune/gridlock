@@ -93,4 +93,30 @@ struct FrameMathTests {
     let frames = LayoutFrames(layout: nested, display: display, settings: settings)
     #expect(frames.neighbour(of: from, toward: direction) == expected)
   }
+
+  @Test("reports one divider per gap, with the cells that touch it")
+  func dividers() {
+    let dividers = LayoutFrames(layout: nested, display: display, settings: settings).dividers
+    let byCells = Dictionary(uniqueKeysWithValues: dividers.map { ("\($0.before)|\($0.after)", $0) })
+    #expect(Set(byCells.keys) == ["a|b", "b|c", "c|d"])
+    #expect(byCells["a|b"]?.axis == .horizontal)
+    #expect(byCells["a|b"]?.frame == CGRect(x: 496, y: 8, width: 8, height: 584))
+    #expect(byCells["a|b"]?.cells == ["a", "b", "c"])
+    #expect(byCells["b|c"]?.axis == .vertical)
+    #expect(byCells["b|c"]?.frame == CGRect(x: 504, y: 296, width: 488, height: 8))
+    #expect(byCells["b|c"]?.cells == ["b", "c", "d"])
+    #expect(byCells["c|d"]?.axis == .horizontal)
+    #expect(byCells["c|d"]?.frame == CGRect(x: 744, y: 304, width: 8, height: 288))
+  }
+
+  @Test("a divider with gap 0 has no width, and only the cells next to it")
+  func dividersWithNoGap() throws {
+    let dividers = LayoutFrames(
+      layout: try parseLayout("h(h(cell:a, cell:b), cell:c)"), display: display,
+      settings: FrameSettings(gap: 0, headerHeight: 24)
+    ).dividers
+    let outer = try #require(dividers.first { $0.after == "c" })
+    #expect(outer.frame == CGRect(x: 500, y: 0, width: 0, height: 600))
+    #expect(outer.before == "b" && outer.cells == ["b", "c"])
+  }
 }

@@ -55,6 +55,10 @@ public enum Event: Sendable, Hashable {
   /// window accepts. The other parts of the nearest split on each axis give up the space in
   /// proportion. A cell takes at most `State.maxFitShare` of a split.
   case fitCell(CellRef, width: Double, height: Double)
+  /// Moves the centre of a divider to a position on its split axis, in AX coordinates. The child
+  /// before the divider takes the change, and the other children of the split keep their proportions.
+  /// No child gets smaller than `State.minShare` of the split.
+  case moveDivider(DividerID, to: Double)
   /// Removes every empty cell that is not the last cell of its workspace. Sent once after start, when
   /// the windows of the last session are back, so cells they no longer fill go away.
   case removeEmptyCells
@@ -182,6 +186,8 @@ public func reduce(_ state: State, _ event: Event) -> (State, [Effect]) {
     }
   case .fitCell(let ref, let width, let height):
     next.fitCell(ref, width: width, height: height)
+  case .moveDivider(let id, let position):
+    next.moveDivider(id, to: position)
   case .removeEmptyCells:
     next.removeEmptyCells(in: Set(next.workspaces.map(\.name)))
   case .pruneEmptyCells(let names):
@@ -440,14 +446,51 @@ extension State {
         guard share > ratios[child] else {
           return ratios
         }
-        let scale = (1 - share) / (1 - ratios[child])
-        return ratios.indices.map { $0 == child ? share : ratios[$0] * scale }
+        return Self.ratios(ratios, giving: share, to: child)
       }
       if let layout {
         collapse(ref.workspace)
         workspaces[index].layout = layout
       }
     }
+  }
+
+  /// The smallest share of a split that a divider drag leaves for one part.
+  static let minShare = 0.1
+
+  fileprivate mutating func moveDivider(_ id: DividerID, to position: Double) {
+    guard let index = workspaceIndex(id.workspace), let divider = visibleDividers(of: self)[id] else {
+      return
+    }
+    let isHorizontal = divider.axis == .horizontal
+    let start = Double(isHorizontal ? divider.split.minX : divider.split.minY)
+    let extent = Double(isHorizontal ? divider.split.width : divider.split.height)
+    let gap = Double(settings.gap)
+    let layout = workspaces[index].layout.adjustingRatios(between: id.before, and: id.after) {
+      ratios, child in
+      let available = extent - gap * Double(ratios.count - 1)
+      guard available > 0 else {
+        return ratios
+      }
+      let own = ratios[child]
+      // The parts before `child` scale too, so the divider sits at share + (1 - share) * before.
+      let edge = (position - start - gap * Double(child) - gap / 2) / available
+      let before = ratios[..<child].reduce(0, +) / (1 - own)
+      // A part that is already under the minimum keeps its size.
+      let otherScale = ratios.indices.filter { $0 != child }.map { min(Self.minShare / ratios[$0], 1) }.max()!
+      let share = max(
+        min((edge - before) / (1 - before), 1 - (1 - own) * otherScale), min(Self.minShare, own))
+      return Self.ratios(ratios, giving: share, to: child)
+    }
+    if let layout {
+      workspaces[index].layout = layout
+    }
+  }
+
+  /// Gives `child` the share `share`. The other parts keep their proportions to each other.
+  private static func ratios(_ ratios: [Double], giving share: Double, to child: Int) -> [Double] {
+    let scale = (1 - share) / (1 - ratios[child])
+    return ratios.indices.map { $0 == child ? share : ratios[$0] * scale }
   }
 
   fileprivate mutating func toggleTabs() {
@@ -1078,6 +1121,19 @@ public func visibleCells(of state: State) -> [CellRef: CellGeometry] {
   }
 }
 
+/// The dividers a user can drag: those of the active workspaces with no expanded cell.
+public func visibleDividers(of state: State) -> [DividerID: CellDivider] {
+  state.workspaces.reduce(into: [:]) { dividers, workspace in
+    guard state.isActive(workspace.name), workspace.expansion == nil else {
+      return
+    }
+    for divider in state.frames(of: workspace)?.dividers ?? [] {
+      let id = DividerID(workspace: workspace.name, before: divider.before, after: divider.after)
+      dividers[id] = divider
+    }
+  }
+}
+
 /// Returns window effects, then header hides, then header shows. Sorted for stable output.
 /// An unminimize comes right before the frame write of the same window.
 func diff(_ old: Scene, _ new: Scene) -> [Effect] {
@@ -1125,7 +1181,7 @@ extension Event {
   fileprivate var removesEmptiedCells: Bool {
     switch self {
     case .toggleFloat, .split, .reconfigure, .displaysChanged, .removeCell, .setRatios, .setFixedLayout,
-      .fitCell,
+      .fitCell, .moveDivider,
       .removeEmptyCells, .pruneEmptyCells, .applyLayout, .spacesObserved, .toggleScratchpad,
       .moveToScratchpad:
       false

@@ -16,7 +16,7 @@ Each request and each response is one JSON object on one line, ended by `\n`. A 
 
 A command uses the same grammar as `[keys]` and the `com.duckrubberduck.gridlock.command` notification, for example `focus:left`, `workspace:2`, or `scratchpad:toggle`. `window:<id>` focuses the managed window with that ID and shows its workspace or the scratchpad. The server sends `{"ok":false,"error":"Gridlock does not manage windows now"}` while management is off, for example after "Restore all windows".
 
-A subscriber gets an event only when the snapshot changed. The subscribe response carries no state, so send `{"query":"state"}` on the same connection for the start state. Writes run on the main thread of Gridlock. When a write to a client blocks for more than one second, for example because the client stops reading, Gridlock closes that connection.
+A subscriber gets an event only when the snapshot changed. During a divider drag Gridlock sends no event, and it compares the snapshot at the end. A snapshot has no ratios, so a resize alone sends no event. The subscribe response carries no state, so send `{"query":"state"}` on the same connection for the start state. Writes run on the main thread of Gridlock. When a write to a client blocks for more than one second, for example because the client stops reading, Gridlock closes that connection.
 
 ## State
 

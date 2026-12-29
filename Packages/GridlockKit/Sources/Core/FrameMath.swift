@@ -47,10 +47,33 @@ public enum Direction: Sendable, Hashable {
   case left, right, up, down
 }
 
+/// Names the gap between two adjacent children of one split.
+public struct DividerID: Sendable, Hashable {
+  public let workspace: String
+  /// The last cell of the child before the gap.
+  public let before: CellID
+  /// The first cell of the child after the gap.
+  public let after: CellID
+}
+
+/// The gap between two adjacent children of one split. The user drags it to resize them.
+public struct CellDivider: Sendable, Equatable {
+  public let before: CellID
+  public let after: CellID
+  /// The axis of the split, so the direction the divider moves in.
+  public let axis: Axis
+  /// The gap over the full cross size of the split, in AX coordinates.
+  public let frame: CGRect
+  /// The cells that touch the gap.
+  public let cells: [CellID]
+  let split: CGRect
+}
+
 /// The resolved frames of one layout on one display.
 public struct LayoutFrames: Sendable {
   /// Geometry per cell.
   public let cells: [CellID: CellGeometry]
+  public let dividers: [CellDivider]
   /// Cell IDs in layout order. Used for deterministic tie-breaks.
   let order: [CellID]
   /// Per cell, the axis and frame of each ancestor split, root first.
@@ -72,6 +95,7 @@ public struct LayoutFrames: Sendable {
     let root = display.insetBy(dx: settings.gap, dy: settings.gap).integral
     var cells: [CellID: CellGeometry] = [:]
     var ancestors: [CellID: [(axis: Axis, frame: CGRect)]] = [:]
+    var dividers: [CellDivider] = []
 
     func visit(_ node: Layout, frame: CGRect, path: [(axis: Axis, frame: CGRect)]) {
       switch node {
@@ -83,12 +107,33 @@ public struct LayoutFrames: Sendable {
         for (child, childFrame) in zip(children, frames) {
           visit(child, frame: childFrame, path: path + [(axis, frame)])
         }
+        for index in children.indices.dropLast() {
+          let (first, second) = (children[index].cellIDs, children[index + 1].cellIDs)
+          let isHorizontal = axis == .horizontal
+          let start = isHorizontal ? frames[index].maxX : frames[index].maxY
+          let end = isHorizontal ? frames[index + 1].minX : frames[index + 1].minY
+          let touching =
+            first.filter { id in
+              cells[id].map { abs((isHorizontal ? $0.cell.maxX : $0.cell.maxY) - start) <= 1 } ?? false
+            }
+            + second.filter { id in
+              cells[id].map { abs((isHorizontal ? $0.cell.minX : $0.cell.minY) - end) <= 1 } ?? false
+            }
+          dividers.append(
+            CellDivider(
+              before: first.last!, after: second.first!, axis: axis,
+              frame: isHorizontal
+                ? CGRect(x: start, y: frame.minY, width: end - start, height: frame.height)
+                : CGRect(x: frame.minX, y: start, width: frame.width, height: end - start),
+              cells: touching, split: frame))
+        }
       }
     }
     visit(layout, frame: root, path: [])
 
     self.cells = cells
     self.ancestors = ancestors
+    self.dividers = dividers
     self.order = layout.cellIDs
     self.root = root
     self.headerHeight = settings.headerHeight
