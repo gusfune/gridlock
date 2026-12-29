@@ -1,8 +1,8 @@
 import CoreGraphics
 import GridlockAX
-import GridlockCore
 import Testing
 
+@testable import GridlockCore
 @testable import GridlockEngine
 
 /// A backend that queues completions until `flush()`, like the async AX executors.
@@ -109,6 +109,12 @@ private final class FakeBackend: WindowBackend {
   /// Answers the oldest open tab move.
   func answerDetach(_ result: TabDetach) {
     detaches.removeFirst().completion(result)
+  }
+
+  var pendingCount: Int { pending.count }
+
+  func flushOne() {
+    pending.removeFirst()()
   }
 
   /// Runs queued completions, including those queued by earlier completions.
@@ -1554,5 +1560,168 @@ struct OpenHereTests {
     let uses = record(engine)
     #expect(!engine.openHere(bundleID: slack, cell: wide))
     #expect(engine.state.cell(of: 2) == before && uses.list.isEmpty)
+  }
+}
+
+@MainActor
+@Suite("Engine: divider drag")
+struct DividerDragTests {
+  private let divider = DividerID(workspace: "dev", before: "code", after: "chat")
+  private let minimum = CGSize(width: 400, height: 100)
+
+  /// The frame of the code window with the divider at `position`: the cell starts at 8, and half of
+  /// the gap is 4.
+  private func codeFrame(_ position: CGFloat) -> CGRect {
+    CGRect(x: 8, y: 32, width: position - 12, height: 560)
+  }
+
+  /// Window 1 sits settled in `code`.
+  private func makeDragEngine() throws -> (Engine, FakeBackend) {
+    let (engine, backend) = try makeEngine()
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    backend.writes = []
+    return (engine, backend)
+  }
+
+  private func isOverflowing(_ engine: Engine) -> Bool {
+    engine.headers.first { $0.cell == code }?.isOverflowing == true
+  }
+
+  @Test("many steps give one write in flight, then one write with the last frame")
+  func coalesces() throws {
+    let (engine, backend) = try makeDragEngine()
+    for position in [450, 400, 350, 300] as [CGFloat] {
+      engine.resize(divider, to: position)
+    }
+    #expect(engine.isResizing)
+    #expect(backend.writes == [WindowWrite(id: 1, frame: codeFrame(450))])
+    #expect(engine.headers.allSatisfy { $0.windowFrame == nil })
+    backend.flush()
+    #expect(backend.writes.count == 2 && backend.frames[1] == codeFrame(300))
+    engine.resizeEnded()
+    #expect(!engine.isResizing && backend.writes.count == 2)
+    #expect(engine.headers.first { $0.cell == code }?.windowFrame == codeFrame(300))
+    #expect(backend.focused.isEmpty)
+  }
+
+  @Test("a drag back to a frame in flight never has two writes in flight")
+  func backAndForth() throws {
+    let (engine, backend) = try makeDragEngine()
+    backend.minimumSizes[1] = minimum
+    for position in [300, 200, 300] as [CGFloat] {
+      engine.resize(divider, to: position)
+    }
+    engine.resizeEnded()
+    #expect(backend.writes.count == 1)
+    backend.flushOne()
+    #expect(backend.writes.count == 2 && backend.pendingCount == 1)
+    while backend.pendingCount > 0 {
+      backend.flushOne()
+      #expect(backend.pendingCount <= 1)
+    }
+    #expect(isOverflowing(engine))
+  }
+
+  @Test("a window at its minimum size gets no retry until the drag ends")
+  func minimumSize() throws {
+    let (engine, backend) = try makeDragEngine()
+    backend.minimumSizes[1] = minimum
+    engine.resize(divider, to: 300)
+    backend.flush()
+    #expect(backend.writes.count == 1 && !isOverflowing(engine))
+    engine.resizeEnded()
+    backend.flush()
+    #expect(isOverflowing(engine))
+    #expect(backend.frames[1]?.size == CGSize(width: 400, height: 560))
+  }
+
+  @Test("a cell that grows until its window fits loses the badge during the drag")
+  func badgeClears() throws {
+    let (engine, backend) = try makeEngine()
+    backend.minimumSizes[1] = CGSize(width: 600, height: 100)
+    engine.start()
+    engine.windowAppeared(snapshot(1))
+    backend.flush()
+    #expect(isOverflowing(engine))
+    engine.resize(divider, to: 700)
+    backend.flush()
+    #expect(engine.isResizing && !isOverflowing(engine))
+  }
+
+  @Test("a pause holds the owed write until the display resumes")
+  func pauseWithOwedWrite() throws {
+    let (engine, backend) = try makeDragEngine()
+    engine.resize(divider, to: 400)
+    engine.resize(divider, to: 300)
+    engine.setSuspended("main", true)
+    #expect(engine.dividers.isEmpty)
+    backend.flush()
+    #expect(backend.writes.count == 1)
+    engine.setSuspended("main", false)
+    backend.flush()
+    #expect(backend.writes.count == 2 && backend.frames[1] == codeFrame(300))
+  }
+
+  @Test(
+    "a window that is too big settles after the resume, when the drag ends in a pause",
+    arguments: [true, false])
+  func pauseWithOverflow(completesBeforePause: Bool) throws {
+    let (engine, backend) = try makeDragEngine()
+    backend.minimumSizes[1] = minimum
+    engine.resize(divider, to: 300)
+    if completesBeforePause {
+      backend.flush()
+    }
+    engine.setSuspended("main", true)
+    engine.resizeEnded()
+    backend.flush()
+    #expect(backend.writes.count == 1 && !isOverflowing(engine))
+    engine.setSuspended("main", false)
+    backend.flush()
+    #expect(isOverflowing(engine))
+  }
+
+  @Test("a hidden Space holds the owed write until it shows")
+  func hiddenSpace() throws {
+    let (engine, backend, spaces) = try makeSpacesEngine()
+    engine.resize(divider, to: 400)
+    engine.resize(divider, to: 300)
+    spaces.switchTo(11)
+    engine.spacesChanged()
+    backend.flush()
+    #expect(backend.writes.count == 1)
+    engine.resizeEnded()
+    spaces.switchTo(10)
+    engine.spacesChanged()
+    backend.flush()
+    #expect(backend.writes.count == 2 && backend.frames[1] == codeFrame(300))
+  }
+
+  @Test("restore all starts no more writes")
+  func restoreAll() throws {
+    let (engine, backend) = try makeDragEngine()
+    backend.minimumSizes[1] = minimum
+    for position in [300, 200, 300] as [CGFloat] {
+      engine.resize(divider, to: position)
+    }
+    engine.restoreAll {}
+    backend.flush()
+    #expect(!engine.isResizing && engine.dividers.isEmpty)
+    #expect(backend.writes.count == 1)
+  }
+
+  @Test("a late move event during the drag is not a window drag")
+  func lateMove() throws {
+    let (engine, backend) = try makeDragEngine()
+    engine.resize(divider, to: 300)
+    backend.flush()
+    engine.windowMoved(1, report: moved(elsewhere), cursor: inChat)
+    #expect(engine.dropTarget == nil && engine.dropItem == nil)
+    engine.mouseReleased(at: inChat)
+    engine.resizeEnded()
+    backend.flush()
+    #expect(backend.writes.count == 1)
   }
 }

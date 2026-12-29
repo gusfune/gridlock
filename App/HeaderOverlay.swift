@@ -21,6 +21,8 @@ import SwiftUI
 /// It sits just above the desktop icons, so it never covers an app window. A click focuses the cell,
 /// so the next new window goes there.
 ///
+/// Dividers: a strip fills the gap between two cells. A drag on it resizes the cells.
+///
 /// Tooltips: the app is in the background, so AppKit tooltips do not show. A click-through panel
 /// shows the label of the hovered control instead.
 ///
@@ -33,7 +35,12 @@ final class HeaderOverlay {
   /// How often visible windows are sampled again, so corner colours follow the content.
   private static let resampleInterval: TimeInterval = 3
   private static let borderWidth: CGFloat = 3
+  /// A strip is at least this wide, so a small gap still has a target.
+  private static let minDividerWidth: CGFloat = 8
   private var panels: [CellRef: PanelSet] = [:]
+  private var dividerPanels: [DividerID: NSPanel] = [:]
+  /// The divider that the user drags. Its panel stays until mouse up, so `mouseUp` arrives.
+  private var activeDivider: DividerID?
   private let sampler = CornerSampler()
   private let styles = HeaderStyleStore()
   private var resampleTimer: Timer?
@@ -166,6 +173,7 @@ final class HeaderOverlay {
       return
     }
     update(engine.headers)
+    update(engine.dividers)
     if let frame = engine.dropFrame {
       let label = dropText(engine.dropItem)
       if label != dropLabel {
@@ -228,6 +236,106 @@ final class HeaderOverlay {
     scheduleReorder()
   }
 
+  /// Moves the strips to `dividers` and removes the others.
+  private func update(_ dividers: [DividerID: CellDivider]) {
+    for (id, panel) in dividerPanels where dividers[id] == nil && id != activeDivider {
+      panel.orderOut(nil)
+      dividerPanels[id] = nil
+    }
+    let hasNewPanel = dividers.keys.contains { dividerPanels[$0] == nil }
+    for (id, divider) in dividers {
+      let panel = dividerPanels[id] ?? makeDividerPanel(id, axis: divider.axis)
+      dividerPanels[id] = panel
+      (panel.contentView as? DividerView)?.center =
+        divider.axis == .horizontal ? divider.frame.midX : divider.frame.midY
+      panel.setFrame(appKitFrame(stripFrame(divider)), display: true)
+    }
+    if hasNewPanel {
+      orderDividers(dividers)
+    }
+  }
+
+  /// The gap, widened to `minDividerWidth`, in AX coordinates.
+  private func stripFrame(_ divider: CellDivider) -> CGRect {
+    let isHorizontal = divider.axis == .horizontal
+    let width = isHorizontal ? divider.frame.width : divider.frame.height
+    let outset = max(0, Self.minDividerWidth - width) / 2
+    return divider.frame.insetBy(dx: isHorizontal ? -outset : 0, dy: isHorizontal ? 0 : -outset)
+  }
+
+  /// Puts each strip above the windows next to it, because macOS gives each window a resize edge
+  /// that reaches into the gap. The strip stays below an unrelated window that covers the gap.
+  private func orderDividers(_ dividers: [DividerID: CellDivider]) {
+    guard !dividers.isEmpty else {
+      return
+    }
+    let backToFront = appWindows().reversed()
+    for (id, divider) in dividers {
+      let neighbours = divider.cells.reduce(into: [WindowID: CellRef]()) { result, cell in
+        let ref = CellRef(workspace: id.workspace, cell: cell)
+        if let window = activeWindows[ref] {
+          result[window] = ref
+        }
+      }
+      let strip = stripFrame(divider)
+      var anchor: WindowID?
+      for window in backToFront {
+        if neighbours[window.id] != nil {
+          anchor = window.id
+        } else if anchor != nil, window.frame.intersects(strip) {
+          break
+        }
+      }
+      if let anchor {
+        let header = neighbours[anchor].flatMap { panels[$0]?.panel.windowNumber }
+        dividerPanels[id]?.order(.above, relativeTo: header ?? Int(anchor))
+      } else {
+        dividerPanels[id]?.order(.below, relativeTo: 0)
+      }
+    }
+  }
+
+  /// The visible normal-layer windows of other apps, front to back, with frames in AX coordinates.
+  private func appWindows() -> [(id: WindowID, frame: CGRect)] {
+    let list =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    return list.compactMap { info in
+      guard info[kCGWindowLayer as String] as? Int == 0, info[kCGWindowAlpha as String] as? Double != 0,
+        info[kCGWindowOwnerPID as String] as? pid_t != getpid(),
+        let id = info[kCGWindowNumber as String] as? WindowID,
+        let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+        let frame = CGRect(dictionaryRepresentation: bounds)
+      else {
+        return nil
+      }
+      return (id, frame)
+    }
+  }
+
+  private func makeDividerPanel(_ id: DividerID, axis: GridlockCore.Axis) -> NSPanel {
+    let panel = makeWindowPanel()
+    // An explicit `false` lets the transparent panel take clicks.
+    panel.ignoresMouseEvents = false
+    panel.contentView = DividerView(
+      axis: axis,
+      onDrag: { [weak self] position in
+        self?.activeDivider = id
+        self?.engine?.resize(id, to: position)
+      },
+      onEnd: { [weak self] in self?.endDividerDrag() })
+    return panel
+  }
+
+  private func endDividerDrag() {
+    guard activeDivider != nil else {
+      return
+    }
+    activeDivider = nil
+    engine?.resizeEnded()
+    update()
+  }
+
   /// Outlines `header` and its window, or hides the border. A window that still moves has no settled
   /// frame, so the border waits for the next update.
   private func showBorder(_ header: Header?) {
@@ -259,6 +367,8 @@ final class HeaderOverlay {
   }
 
   private func reorder() {
+    // The mouse buttons are up here, so a drag that is still open lost its `mouseUp`.
+    endDividerDrag()
     if borderPanel.isVisible {
       order(borderPanel, above: borderWindow)
     }
@@ -268,6 +378,7 @@ final class HeaderOverlay {
         entry.fill.order(.below, relativeTo: Int(window))
       }
     }
+    orderDividers(engine?.dividers ?? [:])
   }
 
   private func order(_ panel: NSPanel, above window: WindowID?) {

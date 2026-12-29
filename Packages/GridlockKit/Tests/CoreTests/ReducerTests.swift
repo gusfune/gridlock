@@ -973,3 +973,94 @@ struct SpacesModeReducerTests {
     #expect(reduce(state, .pruneEmptyCells(["mail"])).0.workspaces.map(\.layout.cellIDs.count) == cells)
   }
 }
+
+@Suite("moveDivider")
+struct MoveDividerTests {
+  private func state(_ layout: String) throws -> State {
+    State(
+      settings: FrameSettings(gap: 8, headerHeight: 24),
+      displays: [Display(id: "main", frame: CGRect(x: 0, y: 0, width: 1000, height: 600))],
+      workspaces: [
+        Workspace(name: "dev", display: "main", layout: try parseLayout(layout)),
+        Workspace(name: "mail", display: "main", layout: try parseLayout("h(cell:x, cell:y)")),
+      ],
+      rules: [])
+  }
+
+  private func move(_ state: State, _ before: CellID, _ after: CellID, to position: Double) -> State {
+    reduce(state, .moveDivider(DividerID(workspace: "dev", before: before, after: after), to: position)).0
+  }
+
+  private func ratios(_ layout: Layout) -> [Double] {
+    guard case .split(_, let ratios, _) = layout else {
+      return []
+    }
+    return ratios
+  }
+
+  private func isClose(_ values: [Double], _ expected: [Double]) -> Bool {
+    values.count == expected.count && zip(values, expected).allSatisfy { abs($0 - $1) < 1e-9 }
+  }
+
+  @Test(
+    "puts the divider at the position and keeps 10 % for each side",
+    arguments: [
+      ("h(0.5, cell:a, cell:b)", 256, [0.25, 0.75]),
+      ("h(0.5, cell:a, cell:b)", 0, [0.1, 0.9]),
+      ("h(0.5, cell:a, cell:b)", 1000, [0.9, 0.1]),
+      ("h(0.05, cell:a, cell:b)", 0, [0.05, 0.95]),
+    ] as [(String, Double, [Double])])
+  func twoCells(layout: String, position: Double, expected: [Double]) throws {
+    let next = move(try state(layout), "a", "b", to: position)
+    #expect(isClose(ratios(next.workspaces[0].layout), expected))
+  }
+
+  @Test("the other cells of the row share the change in proportion, and the divider follows the cursor")
+  func threeCells() throws {
+    let next = move(try state("h(0.25, 0.25, cell:a, cell:b, cell:c)"), "b", "c", to: 600)
+    let result = ratios(next.workspaces[0].layout)
+    #expect(abs(result[2] / result[0] - 2) < 1e-9)
+    #expect(result[1] > 0.25)
+    let divider = visibleDividers(of: next)[DividerID(workspace: "dev", before: "b", after: "c")]
+    #expect(abs(try #require(divider).frame.midX - 600) <= 1)
+  }
+
+  @Test("changes only the split of the divider")
+  func nested() throws {
+    let start = try state("h(0.5, cell:a, v(0.5, cell:b, h(0.5, cell:c, cell:d)))")
+    let next = move(start, "b", "c", to: 200)
+    guard case .split(_, let outer, let children) = next.workspaces[0].layout,
+      case .split(_, let inner, let rows) = children[1]
+    else {
+      Issue.record("the layout changed its shape")
+      return
+    }
+    #expect(outer == [0.5, 0.5] && ratios(rows[1]) == [0.5, 0.5])
+    // 584 high, one gap: (200 - 8 - 4) / 576.
+    #expect(isClose(inner, [188.0 / 576, 388.0 / 576]))
+    #expect(visibleFrames(of: next).isEmpty)
+  }
+
+  @Test("ignores an unknown divider, a hidden workspace, and an expanded workspace")
+  func ignored() throws {
+    let start = try state("h(cell:a, cell:b, cell:c)")
+    #expect(move(start, "a", "c", to: 200).workspaces == start.workspaces)
+    let hidden = Event.moveDivider(DividerID(workspace: "mail", before: "x", after: "y"), to: 200)
+    #expect(reduce(start, hidden).0.workspaces == start.workspaces)
+    let expanded = reduce(start, .expand(.zoom)).0
+    #expect(expanded.workspaces[0].expansion != nil && visibleDividers(of: expanded).isEmpty)
+    #expect(move(expanded, "a", "b", to: 200).workspaces == expanded.workspaces)
+  }
+
+  @Test("resizes a fixed grid, keeps empty cells, and moves the windows")
+  func fixedGrid() throws {
+    let start = run(
+      try state("h(cell:a, cell:b)"),
+      [.setFixedLayout(workspace: "dev", isOn: true), .windowAppeared(window(1))]
+    ).0
+    let (next, effects) = reduce(
+      start, .moveDivider(DividerID(workspace: "dev", before: "a", after: "b"), to: 256))
+    #expect(next.workspaces[0].layout.cellIDs == ["a", "b"])
+    #expect(effects.contains(.setFrame(1, CGRect(x: 8, y: 32, width: 244, height: 560))))
+  }
+}

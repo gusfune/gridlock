@@ -86,6 +86,29 @@ public indirect enum Layout: Sendable, Hashable {
     return .split(axis: ownAxis, ratios: adjust(ratios, index), children: children)
   }
 
+  /// Returns the tree with new ratios on the split whose adjacent children hold `before` and `after`.
+  /// `adjust` gets its ratios and the index of the child with `before`. Returns `nil` when no split
+  /// has the two cells in adjacent children.
+  func adjustingRatios(
+    between before: CellID, and after: CellID, _ adjust: ([Double], Int) -> [Double]
+  ) -> Layout? {
+    guard case .split(let axis, let ratios, var children) = self,
+      let index = children.firstIndex(where: { $0.cellIDs.contains(before) })
+    else {
+      return nil
+    }
+    if children[index].cellIDs.contains(after) {
+      return children[index].adjustingRatios(between: before, and: after, adjust).map {
+        children[index] = $0
+        return .split(axis: axis, ratios: ratios, children: children)
+      }
+    }
+    guard index + 1 < children.count, children[index + 1].cellIDs.contains(after) else {
+      return nil
+    }
+    return .split(axis: axis, ratios: adjust(ratios, index), children: children)
+  }
+
   /// Returns the name of the cell `id`, or `nil` when the tree has no such cell.
   public func name(of id: CellID) -> String? {
     switch self {

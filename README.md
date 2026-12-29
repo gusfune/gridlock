@@ -103,6 +103,7 @@ Mouse:
 
 - Drag a header onto a cell: swap cells.
 - Drag a title bar onto a cell: move the window.
+- Drag the gap between two cells: resize them. The other cells of that row or column share the change.
 - Click an empty cell: the next window goes there.
 - "Recently seen here": an empty cell of a fixed grid shows the apps of that cell, then of that workspace. Apps you open most come first, then apps whose windows were there last. A click moves the app's front window there, or opens the app there. A window on another Space does not move: macOS shows its Space instead. Right-click an icon to pin or hide the app in that cell. "Pin" moves it to the front of the "Open <app>" buttons (at most three pins, right-click to unpin). "Hide" removes it until you right-click the empty cell and choose "Reset Hidden Apps".
 
@@ -247,6 +248,7 @@ To turn reports off from the command line, quit Gridlock, run `defaults write co
 
 Official releases update through [Sparkle](https://sparkle-project.org) from the GitHub releases of this repo. On the second launch, Gridlock asks whether to check automatically. Change the answer in Settings > Behaviour, or use "Check for Updates…" in the menu.
 
+- Changes per version: [CHANGELOG.md](CHANGELOG.md).
 - A check asks GitHub for `appcast.xml` once a day. GitHub sees your IP address and the Gridlock version. Nothing else is sent.
 - Gridlock asks before it installs an update. The install quits Gridlock, which gives back hidden windows first.
 - Each update has an EdDSA signature and the same Developer ID signature, so the Accessibility grant stays.

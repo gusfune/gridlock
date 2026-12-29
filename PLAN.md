@@ -302,7 +302,7 @@ Signing: `Config/Local.xcconfig` (gitignored) sets a stable Apple Development id
 
 ## Next steps (resume here)
 
-Current state: M8 is done (see "M7 result" and "M8 result" at the end). Next: create the GitHub repo and the tap, store notary credentials, and tag `v0.1.0`. Open items: ratio drag, `wasMinimizedByUser`. The M1 notes below are history.
+Current state: M8 is done (see "M7 result" and "M8 result" at the end). Next: create the GitHub repo and the tap, store notary credentials, and tag `v0.1.0`. Open items: `wasMinimizedByUser`. The M1 notes below are history.
 
 Repository state: local git only, branch `main`, no remote, no CI. `App/` holds the real app (M2). The M0 probes are removed. The section "M0 spike: how to run and results" describes the old spike commands and log path; use the M2 commands below.
 
@@ -407,7 +407,14 @@ M6 result (config and persistence, M6 done):
 - Menu (rebuilt on open): status, config state or error, a dropped-edit notice, Workspaces (visible ones checked), Setup checks, Reload config, Open config, Restore all, Hidden before restart, Dump, Open log, Quit.
 - Setup checks (menu and log): Accessibility, "Displays have separate Spaces" off with two or more displays, Stage Manager off, edge tiling off, and a safe parking corner per display. A failing check opens its System Settings pane.
 - End-to-end: three new checks (hot reload of a ratio, an invalid file keeps the last valid config, and a split that survives a restart and an unchanged reload, returns its window through a restore hint, and drops after a TOML layout edit). The fixture writes its own `gridlock.toml` and starts with an empty `state.json`, and puts the user's files back. Gridlock now restores the visible workspaces at start, so the fixture shows workspace 1 after each launch. All pass; the hotkeys check still fails while Magnet runs, by design.
-- Not done: ratio drag (no UI yet), so layout edits come from splits only. The menu does not show the config path or the setup checks before the first open.
+- Not done: the menu does not show the config path or the setup checks before the first open.
+
+Divider drag:
+
+- A divider is the gap between two adjacent children of one split. Its ID is the last cell before the gap and the first cell after it (`DividerID`). `moveDivider` gives the child before the gap the change, and the other children keep their proportions. No child gets smaller than 10 % of the split.
+- `HeaderOverlay` keeps one strip panel per divider, ordered above the windows next to it. The reason is the resize edge of a window, which reaches about 4 pt into the gap. An unrelated window that covers the gap between two neighbours stays above the strip and gets its own clicks.
+- During the drag, the engine keeps one write in flight per window and holds overflow retries. `resizeEnded` settles the windows that did not accept their size, and saves the ratios once. A paused display settles at resume.
+- Limit: with a gap under 8 pt, the strip covers up to 4 pt of each neighbour, headers included.
 
 M7 result (release and title-bar block, M7 done):
 
