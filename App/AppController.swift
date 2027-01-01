@@ -650,10 +650,11 @@ final class AppController: NSObject {
     guard let engine, engine.isManaging else {
       return
     }
+    // First: the events below save the state, and the store still writes to the old setup.
+    scheduleSetupSwitch()
     defer {
       sentinels.install()
       spaceChanged()
-      scheduleSetupSwitch()
     }
     guard !isTransitioning else {
       needsReconcile = true
