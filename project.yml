@@ -55,7 +55,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.duckrubberduck.gridlock
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: 1.3.0
+        MARKETING_VERSION: 1.3.1
         # Shown after the version in About. Empty for a final release.
         VERSION_LABEL: ""
         # YES only in scripts/release.sh. Crash reports are sent only from official builds, whose

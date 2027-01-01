@@ -2,6 +2,12 @@
 
 All released versions of Gridlock, newest first. Downloads are on the [releases page](https://github.com/gusfune/gridlock/releases).
 
+## 1.3.1 (2027-01-01)
+
+### Fixed
+
+- A display disconnect no longer resets the fixed grid and the layouts of the workspaces on that display. They come back when the display reconnects.
+
 ## 1.3.0 (2026-12-29)
 
 ### Added
